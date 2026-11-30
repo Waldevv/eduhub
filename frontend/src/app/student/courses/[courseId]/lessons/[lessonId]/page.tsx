@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
-  studentApi, StudentUnitDetail, StudentBlock,
+  studentApi, StudentUnitDetail, StudentBlock, StudentCourseDetail,
   StudentBlockQuizQuestion, QuizSubmitResult,
 } from '@/lib/api';
 import { Card } from '@/components/ui/card';
@@ -12,37 +12,41 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import {
-  ArrowLeft, CheckCircle2, Lock, ChevronDown, ChevronUp,
+  ArrowLeft, ArrowRight, CheckCircle2, Info, Lock, ListTree,
   FileText, CheckSquare, MessageSquare, Target, Calculator, ClipboardList,
   Loader2, ExternalLink, Trophy, XCircle, RefreshCw, AlertCircle,
   Download, Upload, Clock, UserX,
 } from 'lucide-react';
 import { uploadFile } from '@/lib/supabase';
+import { useAuth } from '@/contexts/AuthContext';
+import { ApiError } from '@/lib/api';
+import { blockTypes } from '@/lib/block-types';
+import { resultStyle, resultTone } from '@/lib/quiz-result';
+import { startDiscordLink } from '@/lib/discord-link';
+import { CourseOutline } from '@/modules/student/components/CourseOutline';
 
+import { formatNumber } from '@/lib/format-number';
+import { evaluationScoreText, evaluationWaitingText } from '@/lib/evaluation-display';
+import { notify } from '@/lib/notify';
 type BType = 'content' | 'activity' | 'exam' | 'interaction' | 'consolidation' | 'evaluation';
 
-const BLOCK_STYLES: Record<BType, {
-  bg: string; text: string; icon: string; badge: string; border: string; Icon: React.ElementType;
-}> = {
-  content:      { bg: 'bg-blue-50',   text: 'text-blue-900',   icon: 'text-blue-600',   badge: 'bg-blue-100 text-blue-800',   border: 'border-blue-100',   Icon: FileText },
-  activity:     { bg: 'bg-green-50',  text: 'text-green-900',  icon: 'text-green-600',  badge: 'bg-green-100 text-green-800', border: 'border-green-100',  Icon: CheckSquare },
-  exam:         { bg: 'bg-red-50',    text: 'text-red-900',    icon: 'text-red-600',    badge: 'bg-red-100 text-red-800',     border: 'border-red-100',    Icon: ClipboardList },
-  interaction:  { bg: 'bg-purple-50', text: 'text-purple-900', icon: 'text-purple-600', badge: 'bg-purple-100 text-purple-800', border: 'border-purple-100', Icon: MessageSquare },
-  consolidation:{ bg: 'bg-orange-50', text: 'text-orange-900', icon: 'text-orange-600', badge: 'bg-orange-100 text-orange-800', border: 'border-orange-100', Icon: Target },
-  evaluation:   { bg: 'bg-slate-50',  text: 'text-slate-900',  icon: 'text-slate-600',  badge: 'bg-slate-100 text-slate-700', border: 'border-slate-100',  Icon: Calculator },
-};
-
 function blockStyle(type: string) {
-  return BLOCK_STYLES[type as BType] ?? {
-    bg: 'bg-slate-50', text: 'text-slate-900', icon: 'text-slate-600',
-    badge: 'bg-slate-100 text-slate-700', border: 'border-slate-100', Icon: FileText,
+  const meta = blockTypes[type as BType];
+  if (!meta) {
+    return {
+      bg: 'bg-slate-50', text: 'text-slate-900', icon: 'text-slate-600',
+      badge: 'bg-slate-100 text-slate-700', border: 'border-slate-200', Icon: FileText,
+    };
+  }
+  return {
+    bg: meta.tile, text: 'text-slate-900', icon: meta.text,
+    badge: meta.style, border: meta.card.split(' ')[1], Icon: meta.icon as React.ElementType,
   };
 }
 
-const BLOCK_LABELS: Record<string, string> = {
-  content: 'Conteúdo', activity: 'Atividade', exam: 'Exame',
-  interaction: 'Interação', consolidation: 'Consolidação', evaluation: 'Avaliação',
-};
+const BLOCK_LABELS: Record<string, string> = Object.fromEntries(
+  Object.entries(blockTypes).map(([type, meta]) => [type, meta.label]),
+);
 
 function cfg(block: StudentBlock): Record<string, unknown> {
   return (block.config_json as Record<string, unknown>) ?? {};
@@ -77,8 +81,8 @@ function LinkEmbed({ url }: { url: string }) {
     );
   }
   return (
-    <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-      <iframe src={embed.src} className="w-full" style={{ height: 360 }} allowFullScreen title="Visualizador" />
+    <div className="aspect-video overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+      <iframe src={embed.src} className="h-full w-full" allowFullScreen title="Visualizador" />
     </div>
   );
 }
@@ -87,6 +91,26 @@ function linkButtonLabel(url: string): string {
   if (url.includes('youtube.com') || url.includes('youtu.be')) return 'Abrir no YouTube';
   if (url.includes('drive.google.com')) return 'Abrir no Google Drive';
   return 'Acessar link externo';
+}
+
+/** Link discreto para abrir o material fora do site (ex.: Abrir no YouTube). */
+function ExternalLinkText({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer"
+      className="inline-flex items-center gap-1.5 text-sm text-zinc-600 transition-colors hover:text-primary">
+      {children}<ExternalLink className="h-4 w-4" aria-hidden="true" />
+    </a>
+  );
+}
+
+/** Link discreto de download, com a mesma altura do link "Abrir no YouTube" (mantém os blocos com a mesma altura). */
+function DownloadLinkText({ href }: { href: string }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer"
+      className="inline-flex items-center gap-1.5 text-sm text-zinc-600 transition-colors hover:text-primary">
+      Baixar material<Download className="h-4 w-4" aria-hidden="true" />
+    </a>
+  );
 }
 
 function ContentRenderer({ block, onComplete }: { block: StudentBlock; onComplete: () => void }) {
@@ -114,7 +138,7 @@ function ContentRenderer({ block, onComplete }: { block: StudentBlock; onComplet
     (contentType === 'file' && !!fileUrl) ||
     (contentType === 'external' && !!externalUrl) ||
     (contentType === 'video' && !!videoUrl && videoEmbed?.type !== 'youtube');
-  const showBottomActions = hasBottomLink || block.completion_mode === 'manual';
+  const showBottomActions = hasBottomLink;
 
   return (
     <div className="space-y-4">
@@ -137,18 +161,18 @@ function ContentRenderer({ block, onComplete }: { block: StudentBlock; onComplet
       )}
 
       {contentType === 'file' && fileUrl && (
-        <div className="space-y-3">
+        isPdf ? (
+          // PDF: o visualizador é o conteúdo, em 16:9 como o vídeo (sem caixa de aviso por cima)
+          <div className="aspect-video overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+            <iframe src={`https://docs.google.com/viewer?embedded=true&url=${encodeURIComponent(fileUrl)}`}
+              className="h-full w-full" title="Visualizador de PDF" />
+          </div>
+        ) : (
           <p className="text-sm text-slate-600 bg-blue-50 rounded-xl p-3 border border-blue-100">
             <FileText className="w-4 h-4 inline mr-1.5 text-blue-500" />
             Seu professor disponibilizou este documento como material de apoio para a aula.
           </p>
-          {isPdf && (
-            <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-              <iframe src={`https://docs.google.com/viewer?embedded=true&url=${encodeURIComponent(fileUrl)}`}
-                className="w-full" style={{ height: 360 }} title="Visualizador de PDF" />
-            </div>
-          )}
-        </div>
+        )
       )}
       {contentType === 'file' && !fileUrl && (
         <p className="text-sm text-slate-500 italic bg-blue-50 rounded-xl p-4 border border-blue-100">
@@ -165,173 +189,21 @@ function ContentRenderer({ block, onComplete }: { block: StudentBlock; onComplet
 
       {showBottomActions && (
         <div className="flex items-center justify-end gap-2 pt-1">
-          {contentType === 'file' && fileUrl && (
-            <Button size="sm" variant="outline" className="border-blue-200 text-blue-700 hover:bg-blue-50" asChild>
-              <a href={fileUrl} target="_blank" rel="noopener noreferrer">
-                <Download className="w-4 h-4 mr-2" />Baixar material
-              </a>
-            </Button>
+          {/* no PDF o visualizador ocupa o lugar do aviso; a autoria vai na mesma linha do link, sem aumentar a altura */}
+          {contentType === 'file' && fileUrl && isPdf && (
+            <span className="mr-auto inline-flex items-center gap-1.5 text-sm text-zinc-500">
+              <FileText className="h-4 w-4" aria-hidden="true" />Material de apoio do professor
+            </span>
           )}
+          {contentType === 'file' && fileUrl && <DownloadLinkText href={fileUrl} />}
           {contentType === 'external' && externalUrl && (
-            <Button size="sm" variant="outline" className="border-blue-200 text-blue-700 hover:bg-blue-50" asChild>
-              <a href={externalUrl} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="w-4 h-4 mr-2" />{linkButtonLabel(externalUrl)}
-              </a>
-            </Button>
+            <ExternalLinkText href={externalUrl}>{linkButtonLabel(externalUrl)}</ExternalLinkText>
           )}
           {contentType === 'video' && videoUrl && videoEmbed?.type !== 'youtube' && (
-            <Button size="sm" variant="outline" className="border-blue-200 text-blue-700 hover:bg-blue-50" asChild>
-              <a href={videoUrl} target="_blank" rel="noopener noreferrer">
-                <ExternalLink className="w-4 h-4 mr-2" />{linkButtonLabel(videoUrl)}
-              </a>
-            </Button>
-          )}
-          {block.completion_mode === 'manual' && (
-            <Button onClick={!done ? handleComplete : undefined} disabled={completing || done} size="sm"
-              className={`bg-blue-600 hover:bg-blue-700 ${done ? 'opacity-50 cursor-not-allowed' : ''}`}>
-              {completing
-                ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Salvando...</>
-                : <><CheckCircle2 className="w-4 h-4 mr-2" />{done ? 'Concluído' : 'Marcar como concluído'}</>}
-            </Button>
+            <ExternalLinkText href={videoUrl}>{linkButtonLabel(videoUrl)}</ExternalLinkText>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function QuizRenderer({ block, onComplete }: { block: StudentBlock; onComplete: () => void }) {
-  const activity = block.activity;
-  const quiz = activity?.quiz;
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [result, setResult] = useState<QuizSubmitResult | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [showRetry, setShowRetry] = useState(false);
-
-  const isCompleted = block.student_status === 'completed';
-  const maxAttempts = activity?.max_attempts;
-  const attemptsLeft = maxAttempts != null ? maxAttempts - block.attempts_done : null;
-  const canAttempt = !isCompleted && (attemptsLeft == null || attemptsLeft > 0);
-
-  if (!activity || !quiz) return <p className="text-slate-400 text-sm">Questionário não configurado.</p>;
-
-  const allAnswered = quiz.questions.every(q => answers[q.id]);
-
-  const handleSubmit = async () => {
-    if (!allAnswered) return;
-    setSubmitting(true); setError(null);
-    try {
-      const res = await studentApi.submitQuiz(block.id,
-        quiz.questions.map(q => ({ question_id: q.id, option_id: answers[q.id] })));
-      setResult(res);
-      if (res.passed) onComplete();
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Erro ao enviar respostas.');
-    } finally { setSubmitting(false); }
-  };
-
-  if (isCompleted && !result && !showRetry) {
-    return (
-      <div className="space-y-3">
-        <div className="flex items-center gap-3 bg-green-50 border border-green-200 rounded-xl p-4">
-          <Trophy className="w-5 h-5 text-green-600 flex-shrink-0" />
-          <div>
-            <p className="font-semibold text-green-700 text-sm">Atividade concluída!</p>
-            {block.latest_score != null && (
-              <p className="text-green-600 text-xs mt-0.5">
-                Última pontuação: {block.latest_score} pts
-                {block.latest_passed != null && ` — ${block.latest_passed ? 'Aprovado' : 'Não aprovado'}`}
-              </p>
-            )}
-            <p className="text-green-500 text-xs">Tentativas: {block.attempts_done}</p>
-          </div>
-        </div>
-        {canAttempt && (
-          <button onClick={() => setShowRetry(true)}
-            className="flex items-center gap-1.5 text-sm text-teal-600 hover:underline">
-            <RefreshCw className="w-3.5 h-3.5" />Tentar novamente
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  if (result) {
-    return (
-      <div className="space-y-4">
-        <div className={`flex items-start gap-3 rounded-xl p-4 border ${result.passed ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
-          {result.passed
-            ? <Trophy className="w-6 h-6 text-green-600 flex-shrink-0 mt-0.5" />
-            : <XCircle className="w-6 h-6 text-red-500 flex-shrink-0 mt-0.5" />}
-          <div>
-            <p className={`font-bold ${result.passed ? 'text-green-700' : 'text-red-600'}`}>
-              {result.passed ? 'Aprovado!' : 'Não aprovado'}
-            </p>
-            <p className={`text-sm mt-0.5 ${result.passed ? 'text-green-600' : 'text-red-500'}`}>
-              {result.score} / {result.total_score} pts · {result.score_percent}%
-            </p>
-            <p className="text-xs text-slate-400">
-              Tentativa {result.attempt_number}{result.max_attempts < 9999 ? ` de ${result.max_attempts}` : ''}
-            </p>
-          </div>
-        </div>
-        <div className="space-y-2">
-          {quiz.questions.map((q, i) => {
-            const resp = result.responses.find(r => r.question_id === q.id);
-            return (
-              <div key={q.id} className={`flex items-start gap-2 text-sm rounded-lg px-3 py-2 ${resp?.is_correct ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>
-                {resp?.is_correct ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" /> : <XCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />}
-                <span>Q{i + 1}: {q.statement}</span>
-              </div>
-            );
-          })}
-        </div>
-        {!result.passed && (attemptsLeft == null || attemptsLeft > 1) && (
-          <Button size="sm" className="bg-teal-600 hover:bg-teal-700"
-            onClick={() => { setResult(null); setAnswers({}); setError(null); setShowRetry(false); }}>
-            <RefreshCw className="w-4 h-4 mr-2" />
-            Tentar novamente{attemptsLeft != null ? ` (${attemptsLeft - 1} restante${attemptsLeft - 1 !== 1 ? 's' : ''})` : ''}
-          </Button>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-5">
-      {activity.description && <p className="text-sm text-slate-500 italic">{activity.description}</p>}
-      <div className="flex flex-wrap gap-3 text-xs text-slate-400">
-        {activity.passing_score != null && <span>Aprovação: {activity.passing_score}%</span>}
-        {maxAttempts != null && maxAttempts < 9999 && <span>Tentativas: {block.attempts_done}/{maxAttempts}</span>}
-        {attemptsLeft != null && attemptsLeft === 0 && <span className="text-red-500 font-medium">Sem tentativas restantes</span>}
-      </div>
-      {quiz.questions.map((q: StudentBlockQuizQuestion, idx: number) => (
-        <div key={q.id} className="space-y-2">
-          <p className="text-sm font-medium text-slate-700">
-            <span className="text-slate-400 mr-2">{idx + 1}.</span>{q.statement}
-          </p>
-          <div className="space-y-1.5 pl-4">
-            {q.options.map(opt => (
-              <label key={opt.id}
-                className={`flex items-start gap-2.5 p-2.5 rounded-xl cursor-pointer border transition-all text-sm ${answers[q.id] === opt.id ? 'bg-teal-50 border-teal-400 text-teal-800' : 'bg-slate-50 border-slate-200 hover:border-teal-300 text-slate-700'}`}>
-                <input type="radio" name={q.id} value={opt.id}
-                  checked={answers[q.id] === opt.id}
-                  onChange={() => setAnswers(p => ({ ...p, [q.id]: opt.id }))}
-                  className="mt-0.5 accent-teal-600" />
-                {opt.option_text}
-              </label>
-            ))}
-          </div>
-        </div>
-      ))}
-      {error && <div className="flex items-center gap-2 text-red-600 text-sm"><AlertCircle className="w-4 h-4" />{error}</div>}
-      <div className="flex justify-end pt-1">
-        <Button size="sm" className="bg-green-600 hover:bg-green-700"
-          disabled={!allAnswered || submitting || !canAttempt} onClick={handleSubmit}>
-          {submitting ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Enviando...</> : <><CheckCircle2 className="w-4 h-4 mr-2" />Enviar respostas</>}
-        </Button>
-      </div>
     </div>
   );
 }
@@ -389,9 +261,9 @@ function ExamBlockRenderer({ block, onComplete }: { block: StudentBlock; onCompl
         <div className={`flex items-center gap-3 rounded-xl p-3 border text-sm ${block.latest_passed ? 'bg-green-50 border-green-200 text-green-700' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
           {block.latest_passed
             ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-green-500" />
-            : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-400" />}
+            : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-500" />}
           <span>
-            Tentativa {block.attempts_done}: {block.latest_score} pts
+            Tentativa {block.attempts_done}: {formatNumber(block.latest_score)} pts
             {block.latest_passed !== null && ` — ${block.latest_passed ? 'Aprovado' : 'Não aprovado'}`}
           </span>
         </div>
@@ -524,10 +396,10 @@ function AssignmentRenderer({ block, onComplete }: { block: StudentBlock; onComp
                 </div>
               ) : (
                 <button onClick={() => fileRef.current?.click()} disabled={uploading}
-                  className="w-full border-2 border-dashed border-slate-200 rounded-xl p-4 text-center hover:border-teal-300 hover:bg-teal-50/50 transition-colors disabled:opacity-50">
+                  className="w-full border-2 border-dashed border-slate-200 rounded-xl p-4 text-center hover:border-primary-soft-border hover:bg-primary-soft/50 transition-colors disabled:opacity-50">
                   {uploading
-                    ? <p className="text-sm text-teal-700"><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Enviando...</p>
-                    : <><Upload className="w-5 h-5 mx-auto mb-1 text-slate-400" /><p className="text-sm text-slate-600">Clique para selecionar um arquivo</p></>}
+                    ? <p className="text-sm text-primary"><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Enviando...</p>
+                    : <><Upload className="w-5 h-5 mx-auto mb-1 text-slate-500" /><p className="text-sm text-slate-600">Clique para selecionar um arquivo</p></>}
                 </button>
               )}
             </div>
@@ -535,12 +407,12 @@ function AssignmentRenderer({ block, onComplete }: { block: StudentBlock; onComp
           {(submissionType === 'text' || submissionType === 'file_text') && (
             <textarea rows={4} placeholder="Escreva sua resposta..." value={textContent}
               onChange={e => setTextContent(e.target.value)}
-              className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-teal-400" />
+              className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-primary" />
           )}
           {submissionType === 'link' && (
             <input type="url" placeholder="https://..." value={linkUrl}
               onChange={e => setLinkUrl(e.target.value)}
-              className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400" />
+              className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary" />
           )}
         </div>
       )}
@@ -567,7 +439,7 @@ function AssignmentRenderer({ block, onComplete }: { block: StudentBlock; onComp
           </Button>
         )}
         <Button size="sm"
-          className={`${isExam ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'} ${done ? 'opacity-50 cursor-not-allowed' : ''}`}
+          className={`${isExam ? 'bg-red-600 hover:bg-red-700' : 'bg-success hover:bg-success/90'} ${done ? 'opacity-50 cursor-not-allowed' : ''}`}
           disabled={(!canSubmit && !done) || submitting || done}
           onClick={!done ? handleSubmit : undefined}>
           {submitting ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Enviando...</> : <><Upload className="w-4 h-4 mr-2" />{done ? 'Entregue' : 'Entregar'}</>}
@@ -605,8 +477,8 @@ function ActivityRenderer({ block, onComplete }: { block: StudentBlock; onComple
         </div>
         {block.attempts_done > 0 && (
           <div className={`flex items-center gap-3 rounded-xl p-3 border text-sm ${block.latest_passed ? 'bg-green-50 border-green-200 text-green-700' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
-            {block.latest_passed ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-green-500" /> : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-400" />}
-            <span>Tentativa {block.attempts_done}: {block.latest_score} pts{block.latest_passed !== null ? ` — ${block.latest_passed ? 'Aprovado' : 'Não aprovado'}` : ''}</span>
+            {block.latest_passed ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-green-500" /> : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-500" />}
+            <span>Tentativa {block.attempts_done}: {formatNumber(block.latest_score)} pts{block.latest_passed !== null ? ` — ${block.latest_passed ? 'Aprovado' : 'Não aprovado'}` : ''}</span>
           </div>
         )}
         {isCompleted && !(activity.max_attempts != null && block.attempts_done < activity.max_attempts) ? (
@@ -615,7 +487,7 @@ function ActivityRenderer({ block, onComplete }: { block: StudentBlock; onComple
           </div>
         ) : (
           <Link href={`/student/courses/${courseId}/lessons/${lessonId}/exam/${block.id}`}>
-            <Button className="w-full bg-green-600 hover:bg-green-700">
+            <Button className="w-full bg-success hover:bg-success/90">
               <CheckSquare className="w-4 h-4 mr-2" />
               {block.attempts_done > 0 ? 'Tentar novamente' : 'Iniciar Atividade'}
             </Button>
@@ -638,15 +510,8 @@ function ActivityRenderer({ block, onComplete }: { block: StudentBlock; onComple
       {externalUrl && <LinkEmbed url={externalUrl} />}
       <div className="flex items-center justify-end gap-2 pt-1">
         {externalUrl && (
-          <Button size="sm" variant="outline" className="border-green-200 text-green-700 hover:bg-green-50" asChild>
-            <a href={externalUrl} target="_blank" rel="noopener noreferrer">
-              <ExternalLink className="w-4 h-4 mr-2" />{linkButtonLabel(externalUrl)}
-            </a>
-          </Button>
+          <ExternalLinkText href={externalUrl}>{linkButtonLabel(externalUrl)}</ExternalLinkText>
         )}
-        <Button size="sm" className={`bg-green-600 hover:bg-green-700 ${done ? 'opacity-50 cursor-not-allowed' : ''}`} disabled={completing || done} onClick={!done ? handleComplete : undefined}>
-          {completing ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Salvando...</> : <><CheckCircle2 className="w-4 h-4 mr-2" />{done ? 'Concluído' : 'Marcar como concluído'}</>}
-        </Button>
       </div>
     </div>
   );
@@ -656,6 +521,21 @@ function InteractionRenderer({ block, unitId, onRefresh }: { block: StudentBlock
   const inter = block.interaction;
   const done = block.student_status === 'completed';
   const [checking, setChecking] = useState(false);
+  const { user } = useAuth();
+  const { courseId } = useParams<{ courseId: string }>();
+  const needsDiscord = !done && !!user && !user.discord_id;
+  const [membership, setMembership] = useState<{ inServer: boolean; reason?: string; invite_url?: string | null } | null>(null);
+
+  useEffect(() => {
+    if (done || !user?.discord_id) return;
+    const check = () => studentApi.checkDiscordMembership(courseId).then(setMembership).catch(() => {});
+    check();
+    const onVisible = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [done, user?.discord_id, courseId]);
+
+  const needsServer = !done && !needsDiscord && !!membership && !membership.inServer && membership.reason !== 'no_server';
 
   const handleCheck = async () => {
     setChecking(true);
@@ -667,6 +547,42 @@ function InteractionRenderer({ block, unitId, onRefresh }: { block: StudentBlock
 
   return (
     <div className="space-y-4">
+      {needsDiscord && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+          <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600" />
+          <div className="flex-1 text-sm text-amber-900">
+            <p className="font-medium">Conecte seu Discord para participar</p>
+            <p className="mt-0.5 text-xs text-amber-800">
+              Esta atividade acontece no Discord. Conecte sua conta para que sua participação seja registrada.
+            </p>
+            <Button
+              size="sm"
+              className="mt-2"
+              onClick={() => startDiscordLink().catch(() => notify.error('Não foi possível conectar o Discord', 'Tente novamente em instantes.'))}
+            >
+              Conectar Discord
+            </Button>
+          </div>
+        </div>
+      )}
+      {needsServer && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+          <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600" />
+          <div className="flex-1 text-sm text-amber-900">
+            <p className="font-medium">Entre no servidor do curso para participar</p>
+            <p className="mt-0.5 text-xs text-amber-800">
+              {membership?.invite_url
+                ? 'Sua conta está conectada, mas você ainda não está no servidor Discord deste curso.'
+                : 'Sua conta está conectada, mas você ainda não está no servidor deste curso. Peça o convite ao professor.'}
+            </p>
+            {membership?.invite_url && (
+              <Button size="sm" className="mt-2" onClick={() => window.open(membership.invite_url!, '_blank')}>
+                Entrar no servidor
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {inter?.channel ? (
         <div className="bg-purple-50 border border-purple-100 rounded-xl p-4">
           <div className="flex items-center gap-2 mb-2">
@@ -699,6 +615,15 @@ function InteractionRenderer({ block, unitId, onRefresh }: { block: StudentBlock
             Verificar
           </Button>
         )}
+      </div>
+
+      {/* ilustração decorativa que ocupa a área livre do bloco (o container tem altura padrão); quem pede menos movimento vê a imagem parada */}
+      <div className="flex justify-center pt-6" aria-hidden="true">
+        <picture>
+          <source media="(prefers-reduced-motion: reduce)" srcSet="/bloco_interacao_fundo.png" />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/bloco_interacao_fundo.gif" alt="" width={362} height={271} className="h-auto w-full max-w-[362px] select-none" draggable={false} />
+        </picture>
       </div>
     </div>
   );
@@ -805,9 +730,9 @@ function ConsolidationRenderer({ block, onComplete }: { block: StudentBlock; onC
           <div className={`flex items-center gap-3 rounded-xl p-3 border text-sm ${block.latest_passed ? 'bg-green-50 border-green-200 text-green-700' : 'bg-slate-50 border-slate-200 text-slate-600'}`}>
             {block.latest_passed
               ? <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-green-500" />
-              : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-400" />}
+              : <XCircle className="w-4 h-4 flex-shrink-0 text-slate-500" />}
             <span>
-              Tentativa {block.attempts_done}: {block.latest_score} pts
+              Tentativa {block.attempts_done}: {formatNumber(block.latest_score)} pts
               {block.latest_passed !== null ? ` — ${block.latest_passed ? 'Aprovado' : 'Não aprovado'}` : ''}
             </span>
           </div>
@@ -819,7 +744,7 @@ function ConsolidationRenderer({ block, onComplete }: { block: StudentBlock; onC
           </div>
         ) : (
           <Link href={`/student/courses/${courseId}/lessons/${lessonId}/exam/${block.id}`}>
-            <Button className="w-full bg-orange-600 hover:bg-orange-700">
+            <Button className="w-full bg-primary hover:bg-primary-hover">
               <Target className="w-4 h-4 mr-2" />
               {block.attempts_done > 0 ? 'Tentar novamente' : 'Iniciar Quiz de Consolidação'}
             </Button>
@@ -893,10 +818,10 @@ function ConsolidationRenderer({ block, onComplete }: { block: StudentBlock; onC
             Seu professor disponibilizou um material de encerramento para esta aula.
           </p>
           {isPdf && (
-            <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+            <div className="aspect-video overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
               <iframe
                 src={`https://docs.google.com/viewer?embedded=true&url=${encodeURIComponent(summaryFileUrl)}`}
-                className="w-full" style={{ height: 360 }}
+                className="h-full w-full"
                 title="Visualizador de PDF"
               />
             </div>
@@ -904,21 +829,7 @@ function ConsolidationRenderer({ block, onComplete }: { block: StudentBlock; onC
         </>
       )}
       <div className="flex items-center justify-end gap-2 pt-1">
-        {summaryFileUrl && (
-          <Button size="sm" variant="outline" className="border-orange-200 text-orange-700 hover:bg-orange-50" asChild>
-            <a href={summaryFileUrl} target="_blank" rel="noopener noreferrer">
-              <Download className="w-4 h-4 mr-2" />Baixar material
-            </a>
-          </Button>
-        )}
-        <Button size="sm"
-          className={`bg-orange-600 hover:bg-orange-700 ${done ? 'opacity-50 cursor-not-allowed' : ''}`}
-          disabled={completing || done}
-          onClick={!done ? handleComplete : undefined}>
-          {completing
-            ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Salvando...</>
-            : <><CheckCircle2 className="w-4 h-4 mr-2" />{done ? 'Concluído' : 'Concluir consolidação'}</>}
-        </Button>
+        {summaryFileUrl && <DownloadLinkText href={summaryFileUrl} />}
       </div>
     </div>
   );
@@ -932,24 +843,20 @@ function EvaluationRenderer({ block, allBlocks }: { block: StudentBlock; allBloc
     sum: 'Soma de Notas', custom: 'Fórmula Personalizada',
   };
 
+  // só os blocos escolhidos pelo professor entram na avaliação; a nota final vem do servidor
+  const selected = Array.isArray(c.selectedBlocks) ? (c.selectedBlocks as string[]) : [];
   const scoringBlocks = allBlocks.filter(b =>
-    b.block_type !== 'evaluation' &&
-    b.block_type !== 'content' &&
-    b.block_type !== 'interaction'
+    selected.length > 0
+      ? selected.includes(b.id)
+      : b.block_type !== 'evaluation' && b.block_type !== 'content' && b.block_type !== 'interaction'
   );
-  const scores = scoringBlocks.map(b => b.latest_score).filter((s): s is number => s != null);
-
-  let finalGrade: number | null = null;
-  if (scores.length > 0) {
-    finalGrade = evaluationType === 'sum'
-      ? parseFloat(scores.reduce((a, b) => a + b, 0).toFixed(1))
-      : parseFloat((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1));
-  }
+  const finalGradeText = evaluationScoreText(block.evaluation_result);
+  const finalGrade = block.evaluation_result?.status === 'ready' ? block.evaluation_result.score : null;
 
   return (
     <div className="space-y-2">
       {scoringBlocks.length === 0 ? (
-        <p className="text-sm text-slate-400">Nenhuma atividade avaliável nesta aula.</p>
+        <p className="text-sm text-slate-500">Nenhuma atividade avaliável nesta aula.</p>
       ) : (
         <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
           {scoringBlocks.map(b => {
@@ -965,12 +872,12 @@ function EvaluationRenderer({ block, allBlocks }: { block: StudentBlock; allBloc
                 </div>
                 {b.latest_score != null ? (
                   <span className="ml-3 flex-shrink-0 text-sm font-semibold text-slate-700 tabular-nums">
-                    {b.latest_score} pts
+                    {formatNumber(b.latest_score)} pts
                   </span>
                 ) : b.student_status === 'completed' ? (
                   <span className="ml-3 flex-shrink-0 text-xs text-amber-600">Aguardando avaliação</span>
                 ) : (
-                  <span className="ml-3 flex-shrink-0 text-xs text-slate-400">Não concluído</span>
+                  <span className="ml-3 flex-shrink-0 text-xs text-slate-500">Não concluído</span>
                 )}
               </div>
             );
@@ -979,20 +886,18 @@ function EvaluationRenderer({ block, allBlocks }: { block: StudentBlock; allBloc
           <div className="flex items-center justify-between px-3 py-3 bg-slate-50">
             <div>
               <p className="text-xs font-semibold text-slate-600">Nota Final</p>
-              <p className="text-xs text-slate-400">{labels[evaluationType] ?? 'Avaliação'}</p>
+              <p className="text-xs text-slate-500">{labels[evaluationType] ?? 'Avaliação'}</p>
             </div>
-            {finalGrade !== null ? (
-              <span className="text-sm font-bold text-teal-700 tabular-nums">{finalGrade} pts</span>
+            {finalGradeText ? (
+              <span className="text-sm font-bold text-primary tabular-nums">{finalGradeText}</span>
             ) : (
-              <span className="text-xs text-slate-400">
-                {scores.length}/{scoringBlocks.length} notas atribuídas
-              </span>
+              <span className="text-xs text-slate-500">{evaluationWaitingText(block.evaluation_result)}</span>
             )}
           </div>
           {block.latest_score != null && block.latest_score !== finalGrade && (
-            <div className="flex items-center justify-between px-3 py-2.5 bg-teal-50 border-t border-teal-100">
-              <p className="text-xs font-semibold text-teal-700">Nota Final (Reajustada)</p>
-              <span className="text-sm font-bold text-teal-700 tabular-nums">{block.latest_score} pts</span>
+            <div className="flex items-center justify-between px-3 py-2.5 bg-primary-soft border-t border-primary-soft-border">
+              <p className="text-xs font-semibold text-primary">Nota Final (Reajustada)</p>
+              <span className="text-sm font-bold text-primary tabular-nums">{formatNumber(block.latest_score)} pts</span>
             </div>
           )}
         </div>
@@ -1039,125 +944,219 @@ function getDefaultDescription(block: StudentBlock): string {
   }
 }
 
-function BlockCard({ block, allBlocks, unitId, onComplete, openBlockId, setOpenBlockId }: {
+function isBlockLocked(block: StudentBlock): boolean {
+  return block.student_status === 'locked' && block.block_type !== 'evaluation';
+}
+
+/** Blocos que o estudante conclui manualmente: devolve o texto do botão, ou null se a conclusão é automática. */
+function manualCompletionLabel(block: StudentBlock): string | null {
+  const c = (block.config_json ?? {}) as Record<string, unknown>;
+  if (block.block_type === 'content') return block.completion_mode === 'manual' ? 'Marcar como concluído' : null;
+  if (block.block_type === 'activity') {
+    const type = (c.activityType as string) || 'quiz';
+    return type === 'quiz' || type === 'assignment' ? null : 'Marcar como concluído';
+  }
+  if (block.block_type === 'consolidation') {
+    const type = (c.consolidationType as string) || 'quiz';
+    return type === 'summary' ? 'Concluir consolidação' : null;
+  }
+  return null;
+}
+
+/** Área principal: o bloco escolhido, com o conteúdo e uma barra de ações única (Anterior, Discord, Concluir, Próximo). */
+function BlockStage({ block, unitNumber, position, total, allBlocks, unitId, onComplete, previous, next, nextLabel, onGo }: {
   block: StudentBlock;
+  /** número da aula no curso, ou null enquanto o curso carrega */
+  unitNumber: number | null;
+  /** posição do bloco na aula, a partir de 1 */
+  position: number;
+  total: number;
   allBlocks: StudentBlock[];
   unitId: string;
-  onComplete: (id: string) => void;
-  openBlockId: string | null;
-  setOpenBlockId: (id: string | null) => void;
+  onComplete: () => void;
+  previous: StudentBlock | null;
+  /** próximo bloco da aula, ou null quando este é o último */
+  next: StudentBlock | null;
+  /** o que o botão "Próximo" faz no fim da aula */
+  nextLabel: { text: string; href: string } | null;
+  onGo: (blockId: string) => void;
 }) {
-  const open = openBlockId === block.id;
-  const isLocked = block.student_status === 'locked' && block.block_type !== 'evaluation';
   const isCompleted = block.student_status === 'completed';
   const isAbsent = block.student_status === 'absent';
-  const { bg, icon, badge, border, Icon } = blockStyle(block.block_type);
+  const { badge } = blockStyle(block.block_type);
   const label = BLOCK_LABELS[block.block_type] ?? block.block_type;
   const c = (block.config_json ?? {}) as Record<string, unknown>;
-  const description = (c.studentDescription as string | undefined) || getDefaultDescription(block);
+  // só a descrição escrita pelo professor; o texto padrão do sistema não acrescenta nada
+  const description = c.studentDescription as string | undefined;
+  const nextLocked = !!next && isBlockLocked(next);
+  const manualLabel = manualCompletionLabel(block);
+  const [completing, setCompleting] = useState(false);
 
-  const handleComplete = useCallback(() => onComplete(block.id), [block.id, onComplete]);
+  const complete = async () => {
+    setCompleting(true);
+    try { await studentApi.completeBlock(block.id); onComplete(); }
+    finally { setCompleting(false); }
+  };
 
   return (
-    <Card className={`overflow-hidden transition-all ${isLocked ? 'opacity-60' : ''}`}>
-      <button
-        onClick={() => !isLocked && setOpenBlockId(open ? null : block.id)}
-        disabled={isLocked}
-        className={`w-full flex items-center gap-3 p-4 text-left bg-white transition-colors ${isLocked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-slate-50'}`}
-      >
-        <div className={`flex-shrink-0 w-11 h-11 ${bg} border ${border} rounded-xl flex items-center justify-center`}>
-          {isLocked
-            ? <Lock className="w-5 h-5 text-slate-400" />
-            : isAbsent
-            ? <UserX className={`w-5 h-5 ${icon}`} />
-            : <Icon className={`w-6 h-6 ${icon}`} />}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-            <span className={`text-xs font-medium px-2 py-0.5 ${badge} rounded`}>{label}</span>
-            {block.is_required && (
-              <span className="text-xs font-medium px-2 py-0.5 bg-red-50 text-red-600 rounded">Obrigatório</span>
-            )}
-          </div>
-          <h4 className="font-semibold text-sm text-slate-800 truncate">{block.title}</h4>
-          {description && (
-            <p className="text-xs text-slate-500 mt-0.5 truncate">{description}</p>
-          )}
-        </div>
-
-        <div className="flex-shrink-0 flex items-center gap-2">
-          {isCompleted && block.latest_score != null && block.block_type !== 'evaluation' && (
-            <span className="text-xs font-bold text-green-700 bg-green-50 border border-green-100 px-2 py-0.5 rounded-lg">
-              {block.latest_score} pts
-            </span>
-          )}
-          <span className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full ${
-            isCompleted ? 'bg-green-100 text-green-700' :
-            isAbsent    ? 'bg-red-100 text-red-600' :
-            isLocked    ? 'bg-slate-100 text-slate-500' :
-                          'bg-amber-100 text-amber-700'
+    <Card className="gap-0 border-slate-200/80 py-0 shadow-none">
+      <div className="px-8 pt-7">
+        <div className="flex items-start justify-between gap-3">
+          <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[15px] text-zinc-500">
+            <span>{unitNumber ? `Aula ${unitNumber} / ` : ''}Bloco {position} de {total}</span>
+            <span aria-hidden="true">·</span>
+            <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${badge}`}>{label}</span>
+            {block.is_required && <span className="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-700">Obrigatório</span>}
+          </p>
+          <span className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+            isCompleted ? 'bg-green-100 text-green-700' : isAbsent ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'
           }`}>
-            {isCompleted
-              ? <CheckCircle2 className="w-3.5 h-3.5" />
-              : isAbsent
-              ? <UserX className="w-3.5 h-3.5" />
-              : isLocked
-              ? <Lock className="w-3.5 h-3.5" />
-              : <Clock className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">
-              {isCompleted ? 'Concluído' : isAbsent ? 'Ausente' : isLocked ? 'Bloqueado' : 'Pendente'}
-            </span>
+            {isCompleted ? <CheckCircle2 className="h-3.5 w-3.5" /> : isAbsent ? <UserX className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
+            {isCompleted ? 'Concluído' : isAbsent ? 'Ausente' : 'Pendente'}
+            {isCompleted && block.latest_score != null && block.block_type !== 'evaluation' && ` · ${formatNumber(block.latest_score)} pts`}
           </span>
-          {isLocked
-            ? <Lock className="w-4 h-4 text-slate-300" />
-            : open
-            ? <ChevronUp className="w-4 h-4 text-slate-400" />
-            : <ChevronDown className="w-4 h-4 text-slate-400" />}
         </div>
-      </button>
+        <h2 className="mt-4 text-[28px] font-semibold leading-tight tracking-tight text-zinc-900">{block.title}</h2>
+        {description && <p className="mt-1 text-sm text-zinc-600">{description}</p>}
+      </div>
 
-      {open && !isLocked && (
-        <div className="p-4 border-t border-slate-100">
-          {isAbsent && (
-            <div className="flex items-center gap-3 bg-red-50 border border-red-100 rounded-xl p-4 mb-4">
-              <UserX className="w-5 h-5 text-red-400 flex-shrink-0" />
-              <div>
-                <p className="text-sm font-semibold text-red-700">Ausência registrada</p>
-                <p className="text-xs text-red-500 mt-0.5">Você não entrou dentro do prazo do evento. O próximo bloco foi liberado.</p>
-              </div>
+      <div id={`block-panel-${block.id}`} className="flow-root px-8 pb-8 pt-6 before:float-left before:content-[''] before:pt-[calc(56.25%+2.5rem)] after:clear-both after:table after:content-['']">
+        {isAbsent && (
+          <div className="mb-4 flex items-center gap-3 rounded-xl border border-red-100 bg-red-50 p-4">
+            <UserX className="h-5 w-5 flex-shrink-0 text-red-400" />
+            <div>
+              <p className="text-sm font-semibold text-red-700">Ausência registrada</p>
+              <p className="mt-0.5 text-xs text-red-700">Você não entrou dentro do prazo do evento. O próximo bloco foi liberado.</p>
             </div>
-          )}
-          {block.block_type === 'content'      && <ContentRenderer      block={block} onComplete={handleComplete} />}
-          {block.block_type === 'activity'     && <ActivityRenderer     block={block} onComplete={handleComplete} />}
-          {block.block_type === 'exam'         && <ExamBlockRenderer    block={block} onComplete={handleComplete} />}
-          {block.block_type === 'interaction'  && <InteractionRenderer  block={block} unitId={unitId} onRefresh={handleComplete} />}
-          {block.block_type === 'consolidation'&& <ConsolidationRenderer block={block} onComplete={handleComplete} />}
-          {block.block_type === 'evaluation'   && <EvaluationRenderer   block={block} allBlocks={allBlocks} />}
+          </div>
+        )}
+        {block.block_type === 'content'       && <ContentRenderer       block={block} onComplete={onComplete} />}
+        {block.block_type === 'activity'      && <ActivityRenderer      block={block} onComplete={onComplete} />}
+        {block.block_type === 'exam'          && <ExamBlockRenderer     block={block} onComplete={onComplete} />}
+        {block.block_type === 'interaction'   && <InteractionRenderer   block={block} unitId={unitId} onRefresh={onComplete} />}
+        {block.block_type === 'consolidation' && <ConsolidationRenderer block={block} onComplete={onComplete} />}
+        {block.block_type === 'evaluation'    && <EvaluationRenderer    block={block} allBlocks={allBlocks} />}
+      </div>
+
+      {block.discord_unavailable && (
+        <div className="px-8 pb-6">
+          <div role="status" className="flex items-center gap-2 rounded-lg border border-amber-200 bg-warning-soft px-4 py-3 text-sm text-amber-900">
+            <Info className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+            Canal do Discord indisponível: o professor trocou o servidor. Aguarde a nova publicação da aula.
+          </div>
         </div>
       )}
+
+      {/* barra fixa na parte de baixo da área de conteúdo: em blocos longos as ações continuam à vista */}
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-slate-100 bg-white/95 px-8 py-4 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-3">
+          {previous && (
+            <Button variant="ghost" className="h-10 px-3 text-base text-zinc-600" onClick={() => onGo(previous.id)}>
+              <ArrowLeft className="mr-1.5 h-4 w-4" aria-hidden="true" />Anterior
+            </Button>
+          )}
+          {block.discord_url && (
+            <Button variant="outline" className="h-10" asChild>
+              <a href={block.discord_url} target="_blank" rel="noopener noreferrer">
+                <MessageSquare className="mr-1.5 h-4 w-4" aria-hidden="true" />Abrir no Discord
+              </a>
+            </Button>
+          )}
+          {nextLocked && (
+            <>
+              <span aria-hidden="true" className="hidden h-8 w-px bg-slate-200 sm:block" />
+              <span id="next-hint" className="inline-flex items-center gap-2 text-[15px] text-zinc-500">
+                <Info className="h-4 w-4" aria-hidden="true" />Conclua este bloco para continuar.
+              </span>
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {manualLabel && (
+            <Button className="h-10 px-5 text-base" onClick={complete} disabled={completing || isCompleted}>
+              {completing
+                ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />Salvando...</>
+                : <><CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />{isCompleted ? 'Concluído' : manualLabel}</>}
+            </Button>
+          )}
+          {next ? (
+            <Button className="h-10 px-5 text-base" variant={manualLabel && !isCompleted ? 'outline' : 'default'} onClick={() => onGo(next.id)} disabled={nextLocked} aria-describedby={nextLocked ? 'next-hint' : undefined}>
+              Próximo<ArrowRight className="ml-1.5 h-4 w-4" aria-hidden="true" />
+            </Button>
+          ) : nextLabel ? (
+            <Button className="h-10 px-5 text-base" asChild>
+              <Link href={nextLabel.href}>{nextLabel.text}<ArrowRight className="ml-1.5 h-4 w-4" aria-hidden="true" /></Link>
+            </Button>
+          ) : null}
+        </div>
+      </div>
     </Card>
   );
 }
 
 export default function StudentLessonPage() {
+  const { lessonId } = useParams<{ lessonId: string }>();
+  // key: ao trocar de aula a tela recomeça do zero (aula, bloco escolhido, avisos)
+  return (
+    <Suspense fallback={<div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-primary" aria-label="Carregando" /></div>}>
+      <LessonView key={lessonId} />
+    </Suspense>
+  );
+}
+
+function LessonView() {
   const { courseId, lessonId } = useParams<{ courseId: string; lessonId: string }>();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const wantedBlockId = searchParams.get('block');
+
   const [unit, setUnit] = useState<StudentUnitDetail | null>(null);
+  const [course, setCourse] = useState<StudentCourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [openBlockId, setOpenBlockId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const statusRef = useRef<Record<string, string>>({});
+  // bloco aberto na primeira vez que a aula carrega (o próximo pendente); depois só o estudante troca
+  const defaultBlockId = useRef<string | null>(null);
+
+  // aplica a aula carregada e avisa quando uma etapa foi liberada
+  const applyUnit = useCallback((u: StudentUnitDetail, announce: boolean) => {
+    if (announce) {
+      const unlocked = u.blocks.filter(b => statusRef.current[b.id] === 'locked' && b.student_status !== 'locked');
+      if (unlocked.length > 0) notify.success('Etapa liberada', unlocked[0].title);
+    }
+    statusRef.current = Object.fromEntries(u.blocks.map(b => [b.id, b.student_status]));
+    setUnit(u);
+  }, []);
+
+  const loadCourse = useCallback(() => {
+    studentApi.getCourse(courseId).then(setCourse).catch(() => {});
+  }, [courseId]);
 
   const loadUnit = useCallback(async () => {
-    try { setUnit(await studentApi.getUnit(lessonId)); }
-    catch { setError('Não foi possível carregar a aula.'); }
+    try { applyUnit(await studentApi.getUnit(lessonId), false); }
+    catch (err) {
+      setError(
+        err instanceof ApiError && err.code === 'unit_locked'
+          ? 'Esta aula está bloqueada. Conclua a aula anterior para acessá-la.'
+          : 'Não foi possível carregar a aula.',
+      );
+    }
     finally { setLoading(false); }
-  }, [lessonId]);
+  }, [lessonId, applyUnit]);
 
-  useEffect(() => { loadUnit(); }, [loadUnit]);
+  useEffect(() => { loadUnit(); loadCourse(); }, [loadUnit, loadCourse]);
 
   const handleBlockComplete = useCallback(() => {
-    studentApi.getUnit(lessonId).then(setUnit).catch(() => {});
-  }, [lessonId]);
+    setRefreshing(true);
+    studentApi.getUnit(lessonId)
+      .then(u => applyUnit(u, true))
+      .catch(() => {})
+      .finally(() => setRefreshing(false));
+    loadCourse();
+  }, [lessonId, applyUnit, loadCourse]);
 
   useEffect(() => {
     if (!unit) return;
@@ -1167,23 +1166,23 @@ export default function StudentLessonPage() {
     if (!hasPendingInteraction) return;
 
     const interval = setInterval(() => {
-      studentApi.getUnit(lessonId).then(setUnit).catch(() => {});
+      studentApi.getUnit(lessonId).then(u => applyUnit(u, true)).catch(() => {});
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [unit, lessonId]);
+  }, [unit, lessonId, applyUnit]);
 
   if (loading) return (
     <div className="flex justify-center py-16">
-      <Loader2 className="w-6 h-6 animate-spin text-violet-600" />
+      <Loader2 className="w-6 h-6 animate-spin text-primary" aria-label="Carregando" />
     </div>
   );
 
   if (error || !unit) return (
-    <div className="text-center py-16 text-slate-500">
+    <div className="text-center py-16 text-slate-600">
       {error ?? 'Aula não encontrada.'}
       <div className="mt-4">
-        <Link href={`/student/courses/${courseId}`} className="text-teal-600 hover:underline text-sm">
+        <Link href={`/student/courses/${courseId}`} className="text-primary hover:underline text-sm">
           Voltar ao curso
         </Link>
       </div>
@@ -1193,92 +1192,97 @@ export default function StudentLessonPage() {
   const countableBlocks = unit.blocks.filter(b => b.block_type !== 'evaluation');
   const completedBlocks = countableBlocks.filter(b => b.student_status === 'completed').length;
   const totalCountable = countableBlocks.length;
-  const progress = totalCountable > 0 ? Math.round((completedBlocks / totalCountable) * 100) : 0;
   const isComplete = totalCountable > 0 && completedBlocks >= totalCountable;
+  const nextPending = unit.blocks.find(
+    b => b.block_type !== 'evaluation' && !['completed', 'locked', 'absent'].includes(b.student_status),
+  );
+
+  if (defaultBlockId.current === null) defaultBlockId.current = nextPending?.id ?? unit.blocks[0]?.id ?? '';
+  const wanted = unit.blocks.find(b => b.id === wantedBlockId && !isBlockLocked(b));
+  const selected = wanted ?? unit.blocks.find(b => b.id === defaultBlockId.current && !isBlockLocked(b)) ?? unit.blocks.find(b => !isBlockLocked(b)) ?? null;
+  const selectedIndex = selected ? unit.blocks.findIndex(b => b.id === selected.id) : -1;
+  const previous = selectedIndex > 0 ? unit.blocks[selectedIndex - 1] : null;
+  const next = selectedIndex >= 0 && selectedIndex < unit.blocks.length - 1 ? unit.blocks[selectedIndex + 1] : null;
+
+  // fim da aula: segue para a próxima aula do curso (se liberada) ou volta ao curso
+  const unitIndex = course ? course.units.findIndex(u => u.id === unit.id) : -1;
+  const followingUnit = course && unitIndex >= 0 ? course.units[unitIndex + 1] : undefined;
+  const nextLabel = followingUnit && !followingUnit.is_locked
+    ? { text: 'Próxima aula', href: `/student/courses/${courseId}/lessons/${followingUnit.id}` }
+    : { text: 'Voltar ao curso', href: `/student/courses/${courseId}` };
+
+  const goToBlock = (blockId: string) => {
+    router.replace(`${pathname}?block=${blockId}`, { scroll: false });
+    setOutlineOpen(false);
+  };
+  const selectFromOutline = (unitId: string, blockId: string) => {
+    if (unitId === unit.id) goToBlock(blockId);
+    else router.push(`/student/courses/${courseId}/lessons/${unitId}?block=${blockId}`);
+  };
 
   return (
     <div>
-      <Link href={`/student/courses/${courseId}`}
-        className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-teal-600 transition-colors mb-6">
-        <ArrowLeft className="w-4 h-4" />{unit.course.title}
-      </Link>
+      <div className="mb-4">
+        <Link href={`/student/courses/${courseId}`}
+          className="inline-flex items-center gap-2 text-base text-zinc-700 hover:text-primary transition-colors">
+          <ArrowLeft className="w-5 h-5" />Voltar ao curso
+        </Link>
+      </div>
 
-      <Card className="mb-6">
-        <div className="p-6">
-          <div className="flex items-start justify-between gap-3 mb-3">
-            <div className="flex-1">
-              <h1 className="text-xl font-bold text-slate-800">{unit.title}</h1>
-              {unit.description && <p className="text-slate-500 text-sm mt-1">{unit.description}</p>}
-            </div>
-            {isComplete && (
-              <Badge className="flex-shrink-0 bg-green-100 text-green-700 border-green-200">
-                <CheckCircle2 className="w-3.5 h-3.5 mr-1" />Concluída
-              </Badge>
-            )}
-          </div>
-          {unit.pedagogical_guidance && (
-            <div className="bg-teal-50 border border-teal-100 rounded-xl p-3 mb-4">
-              <p className="text-teal-700 text-xs leading-relaxed">{unit.pedagogical_guidance}</p>
-            </div>
-          )}
-          <div className="space-y-1.5">
-            <div className="flex justify-between text-sm">
-              <span className="text-slate-500">{completedBlocks}/{totalCountable} blocos concluídos</span>
-              <span className={`font-semibold ${isComplete ? 'text-green-600' : 'text-teal-700'}`}>{progress}%</span>
-            </div>
-            <Progress value={progress} className="h-2" />
-          </div>
-        </div>
-      </Card>
-
-      {unit.blocks.length === 0 ? (
-        <div className="text-center py-10 text-slate-400">
-          <FileText className="w-8 h-8 mx-auto mb-2 opacity-30" />
-          <p className="text-sm">Nenhum bloco nesta aula.</p>
-        </div>
-      ) : (
-        <div>
-          {unit.blocks.map((block, idx) => {
-            const isLast = idx === unit.blocks.length - 1;
-            const isCompleted = block.student_status === 'completed';
-            const isAbsent = block.student_status === 'absent';
-            const isLocked = block.student_status === 'locked';
-            return (
-              <div key={block.id} className="flex gap-3">
-                <div className="flex flex-col items-center w-10 flex-shrink-0">
-                  <div className={`w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center z-10 border-2 transition-colors ${
-                    isCompleted
-                      ? 'bg-green-100 border-green-200 text-green-700'
-                      : isAbsent
-                      ? 'bg-red-50 border-red-200 text-red-400'
-                      : isLocked
-                      ? 'bg-white border-slate-200 text-slate-400'
-                      : 'bg-violet-400 border-violet-400 text-white'
-                  }`}>
-                    {isCompleted
-                      ? <CheckCircle2 className="w-5 h-5" />
-                      : isAbsent
-                      ? <UserX className="w-4 h-4" />
-                      : <span className="text-xs font-bold">{idx + 1}</span>}
-                  </div>
-                  {!isLast && <div className="w-0.5 flex-1 bg-slate-200 mt-1" />}
-                </div>
-
-                <div className={`flex-1 min-w-0 ${!isLast ? 'pb-3' : ''}`}>
-                  <BlockCard
-                    block={block}
-                    allBlocks={unit.blocks}
-                    unitId={unit.id}
-                    onComplete={handleBlockComplete}
-                    openBlockId={openBlockId}
-                    setOpenBlockId={setOpenBlockId}
-                  />
-                </div>
-              </div>
-            );
-          })}
+      {refreshing && (
+        <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />Atualizando suas etapas...
         </div>
       )}
+
+      {isComplete && (
+        <div className="mb-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+          <strong>Aula concluída!</strong> Você pode seguir para a próxima aula pelo botão no fim da página ou voltar ao curso.{' '}
+          <Link href={`/student/courses/${courseId}`} className="font-medium underline">Voltar ao curso</Link>
+        </div>
+      )}
+
+      <div className="mb-3 lg:hidden">
+        <Button variant="outline" size="sm" onClick={() => setOutlineOpen(open => !open)} aria-expanded={outlineOpen} aria-controls="course-outline">
+          <ListTree className="mr-2 h-4 w-4" aria-hidden="true" />{outlineOpen ? 'Fechar conteúdo do curso' : 'Conteúdo do curso'}
+        </Button>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <aside id="course-outline" className={`${outlineOpen ? 'block' : 'hidden'} lg:relative lg:block`}>
+          {course
+            ? <div className="lg:absolute lg:inset-0"><CourseOutline course={course} currentUnit={unit} selectedBlockId={selected?.id ?? null} onSelectBlock={selectFromOutline} /></div>
+            : <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Carregando o curso...</p>}
+        </aside>
+
+        <div className="min-w-0">
+          {unit.blocks.length === 0 ? (
+            <div className="text-center py-10 text-slate-600">
+              <FileText className="w-8 h-8 mx-auto mb-2 opacity-30" />
+              <p className="text-sm">Nenhum bloco nesta aula.</p>
+            </div>
+          ) : !selected ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-700">
+              Os blocos serão liberados quando você concluir as etapas anteriores.
+            </div>
+          ) : (
+            <BlockStage
+              key={selected.id}
+              block={selected}
+              unitNumber={unitIndex >= 0 ? unitIndex + 1 : null}
+              position={selectedIndex + 1}
+              total={unit.blocks.length}
+              allBlocks={unit.blocks}
+              unitId={unit.id}
+              onComplete={handleBlockComplete}
+              previous={previous}
+              next={next}
+              nextLabel={nextLabel}
+              onGo={goToBlock}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

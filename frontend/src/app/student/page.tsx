@@ -1,88 +1,76 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { studentApi, coursesApi, StudentCourse } from '@/lib/api';
+import { JoinCourseBanner } from '@/modules/student/components/JoinCourseBanner';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
-import { BookOpen, Users, Plus, Loader2, GraduationCap, Search } from 'lucide-react';
+import { Skeleton } from '@/components/ui/skeleton';
+import { notify } from '@/lib/notify';
+import { BookOpen, Users, GraduationCap, Search } from 'lucide-react';
 
-function JoinSection({ onJoined }: { onJoined: () => void }) {
-  const [code, setCode] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  const handleJoin = async () => {
-    const trimmed = code.trim().toUpperCase();
-    if (!trimmed) return;
-    setLoading(true); setError(null); setSuccess(null);
-    try {
-      await coursesApi.joinByCode(trimmed);
-      setSuccess('Matriculado com sucesso!');
-      setCode('');
-      setTimeout(() => { setSuccess(null); onJoined(); }, 1500);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Erro ao entrar no curso';
-      setError(msg === 'Already enrolled' ? 'Você já está matriculado neste curso.' : msg);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+/** Cartão de curso em carregamento, com o mesmo formato do cartão real. */
+function CourseCardSkeleton() {
   return (
-    <Card className="mb-8">
-      <CardContent className="pt-6">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-          <div className="flex-1">
-            <p className="font-medium text-slate-800">Entrar em um curso</p>
-            <p className="text-sm text-slate-500 mt-0.5">Insira o código de convite fornecido pelo seu professor.</p>
+    <Card aria-hidden="true">
+      <CardHeader>
+        <Skeleton className="mb-2 h-5 w-20 rounded-full" />
+        <Skeleton className="h-6 w-3/4" />
+        <Skeleton className="mt-2 h-4 w-full" />
+      </CardHeader>
+      <CardContent>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-4 w-20" />
+            <Skeleton className="h-3 w-16" />
           </div>
-          <div className="flex flex-col gap-2 sm:min-w-72">
-            <div className="flex gap-2">
-              <Input
-                value={code}
-                onChange={e => setCode(e.target.value.toUpperCase())}
-                onKeyDown={e => e.key === 'Enter' && handleJoin()}
-                placeholder="Código (ex: AB1C23)"
-                maxLength={8}
-                className="font-mono tracking-widest uppercase"
-              />
-              <Button
-                onClick={handleJoin}
-                disabled={loading || !code.trim()}
-                className="bg-violet-600 hover:bg-violet-700 flex-shrink-0"
-              >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                Entrar
-              </Button>
-            </div>
-            {error && <p className="text-red-600 text-xs">{error}</p>}
-            {success && <p className="text-green-600 text-xs font-medium">{success}</p>}
-          </div>
+          <Skeleton className="h-2 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-3 w-40" />
         </div>
       </CardContent>
     </Card>
   );
 }
 
+/** Atraso antes de mostrar o esqueleto numa atualização: resposta rápida não pisca um cartão de carregamento. */
+const SKELETON_DELAY_MS = 150;
+
 export default function StudentDashboard() {
   const [courses, setCourses] = useState<StudentCourse[]>([]);
+  // primeira carga (ainda não há nada para mostrar) e atualizações seguintes (ex.: depois de entrar num curso)
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showRefreshSkeleton, setShowRefreshSkeleton] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const skeletonTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = async () => {
+    setRefreshing(true);
+    if (skeletonTimer.current) clearTimeout(skeletonTimer.current);
+    // se a resposta demorar, aparece um cartão em carregamento no lugar do curso que está chegando
+    skeletonTimer.current = setTimeout(() => setShowRefreshSkeleton(true), SKELETON_DELAY_MS);
     try {
       setCourses(await studentApi.getCourses());
+    } catch {
+      notify.error('Não foi possível carregar seus cursos', 'Atualize a página para tentar de novo.');
     } finally {
+      if (skeletonTimer.current) clearTimeout(skeletonTimer.current);
+      setShowRefreshSkeleton(false);
+      setRefreshing(false);
       setLoading(false);
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    return () => { if (skeletonTimer.current) clearTimeout(skeletonTimer.current); };
+  }, []);
 
   const filtered = courses.filter(c =>
     c.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -98,7 +86,7 @@ export default function StudentDashboard() {
         </div>
       </div>
 
-      <JoinSection onJoined={load} />
+      <JoinCourseBanner onJoined={load} />
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
         <Card>
@@ -106,9 +94,9 @@ export default function StudentDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-slate-600">Cursos Matriculados</p>
-                <p className="text-3xl font-semibold text-slate-900 mt-1">{courses.length}</p>
+                {loading ? <Skeleton className="mt-2 h-8 w-10" /> : <p className="text-3xl font-semibold text-slate-900 mt-1">{courses.length}</p>}
               </div>
-              <BookOpen className="w-8 h-8 text-teal-600" />
+              <BookOpen className="w-8 h-8 text-primary" />
             </div>
           </CardContent>
         </Card>
@@ -117,9 +105,11 @@ export default function StudentDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-slate-600">Cursos Concluídos</p>
-                <p className="text-3xl font-semibold text-slate-900 mt-1">
-                  {courses.filter(c => c.progress === 100).length}
-                </p>
+                {loading ? <Skeleton className="mt-2 h-8 w-10" /> : (
+                  <p className="text-3xl font-semibold text-slate-900 mt-1">
+                    {courses.filter(c => c.progress === 100).length}
+                  </p>
+                )}
               </div>
               <GraduationCap className="w-8 h-8 text-green-500" />
             </div>
@@ -130,11 +120,13 @@ export default function StudentDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-slate-600">Progresso Médio</p>
-                <p className="text-3xl font-semibold text-slate-900 mt-1">
-                  {courses.length > 0
-                    ? Math.round(courses.reduce((s, c) => s + c.progress, 0) / courses.length)
-                    : 0}%
-                </p>
+                {loading ? <Skeleton className="mt-2 h-8 w-14" /> : (
+                  <p className="text-3xl font-semibold text-slate-900 mt-1">
+                    {courses.length > 0
+                      ? Math.round(courses.reduce((s, c) => s + c.progress, 0) / courses.length)
+                      : 0}%
+                  </p>
+                )}
               </div>
               <Users className="w-8 h-8 text-amber-500" />
             </div>
@@ -146,8 +138,8 @@ export default function StudentDashboard() {
         <Card className="mb-6">
           <CardContent className="pt-6">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <Input
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+              <Input aria-label="Buscar cursos"
                 placeholder="Buscar por nome ou descrição..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
@@ -159,21 +151,31 @@ export default function StudentDashboard() {
       )}
 
       {loading && (
-        <div className="flex justify-center py-12">
-          <Loader2 className="w-6 h-6 animate-spin text-violet-600" />
+        <div role="status" aria-label="Carregando seus cursos">
+          <Skeleton className="mb-4 h-7 w-56" />
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+            {[0, 1, 2].map(i => <CourseCardSkeleton key={i} />)}
+          </div>
         </div>
       )}
 
-      {!loading && filtered.length === 0 && courses.length === 0 && (
+      {/* durante uma atualização o estado vazio não aparece: o curso novo está a caminho */}
+      {!loading && !refreshing && filtered.length === 0 && courses.length === 0 && (
         <Card>
           <CardContent className="pt-12 pb-12 text-center">
             <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-              <GraduationCap className="w-8 h-8 text-slate-400" />
+              <GraduationCap className="w-8 h-8 text-slate-500" />
             </div>
             <h3 className="font-medium text-slate-900 mb-2">Nenhum curso ainda</h3>
             <p className="text-sm text-slate-600">Use o código de convite acima para entrar no seu primeiro curso.</p>
           </CardContent>
         </Card>
+      )}
+
+      {!loading && courses.length === 0 && showRefreshSkeleton && (
+        <div role="status" aria-label="Carregando seu novo curso" className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+          <CourseCardSkeleton />
+        </div>
       )}
 
       {!loading && filtered.length > 0 && (
@@ -206,7 +208,7 @@ export default function StudentDashboard() {
                     <div className="space-y-1.5">
                       <div className="flex justify-between text-xs text-slate-500">
                         <span>Progresso</span>
-                        <span className="font-medium text-teal-700">{course.progress}%</span>
+                        <span className="font-medium text-primary">{course.progress}%</span>
                       </div>
                       <Progress value={course.progress} className="h-2" />
                     </div>
@@ -222,6 +224,7 @@ export default function StudentDashboard() {
                 </CardContent>
               </Card>
             ))}
+            {showRefreshSkeleton && <CourseCardSkeleton />}
           </div>
         </div>
       )}

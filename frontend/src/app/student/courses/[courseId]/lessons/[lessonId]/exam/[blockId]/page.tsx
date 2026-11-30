@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
-  studentApi, StudentBlock, StudentBlockQuizQuestion, QuizSubmitResult,
+  ApiError, studentApi, StudentBlock, StudentBlockQuizQuestion, QuizSubmitResult,
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -12,12 +12,18 @@ import { Badge } from '@/components/ui/badge';
 import {
   ArrowLeft, Clock, AlertTriangle, CheckCircle2, XCircle, Trophy, Loader2,
 } from 'lucide-react';
+import { resultStyle, resultTone } from '@/lib/quiz-result';
+import { formatNumber } from '@/lib/format-number';
+import { ModalIllustration } from '@/components/feedback/ModalIllustration';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 const sessionKey = (id: string) => `exam_session_${id}`;
 
 interface ExamSession {
   answers: Record<string, string>;
-  startTime: number;
 }
 
 function formatTime(sec: number) {
@@ -41,9 +47,15 @@ export default function ExamPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showLeaveWarning, setShowLeaveWarning] = useState(false);
+  const [confirmBlank, setConfirmBlank] = useState(false);
+  const [timeNotice, setTimeNotice] = useState('');
+  const [expired, setExpired] = useState(false);
+  // professor em pré-visualização: vê as questões, mas não há tentativa, tempo nem envio
+  const [preview, setPreview] = useState(false);
+  // prazo vindo do servidor + diferença entre o relógio do servidor e o do navegador
+  const [deadline, setDeadline] = useState<{ at: number; offset: number } | null>(null);
 
   const hasSubmitted = useRef(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     studentApi.getUnit(lessonId)
@@ -55,25 +67,24 @@ export default function ExamPage() {
           return;
         }
         setBlock(b);
+        if (unit.preview) { setPreview(true); return; }
 
+        // as respostas já marcadas ficam guardadas só para não se perderem num recarregamento
         const key = sessionKey(blockId);
         const saved = sessionStorage.getItem(key);
-        const timeLimitMin = b.activity?.time_limit_minutes ?? null;
+        if (saved) setAnswers((JSON.parse(saved) as ExamSession).answers);
+        else sessionStorage.setItem(key, JSON.stringify({ answers: {} }));
 
-        if (saved) {
-          const session: ExamSession = JSON.parse(saved);
-          setAnswers(session.answers);
-          if (timeLimitMin) {
-            const elapsed = Math.floor((Date.now() - session.startTime) / 1000);
-            const remaining = timeLimitMin * 60 - elapsed;
-            setTimeLeft(remaining > 0 ? remaining : 0);
-          }
-        } else {
-          sessionStorage.setItem(key, JSON.stringify({ answers: {}, startTime: Date.now() }));
-          if (timeLimitMin) setTimeLeft(timeLimitMin * 60);
+        // o tempo é do servidor: ele guarda o início e calcula o prazo, então recarregar a página não reinicia o relógio
+        if (b.activity?.time_limit_minutes) {
+          return studentApi.startAttempt(blockId).then((attempt) => {
+            if (!attempt.deadline_at) return;
+            const offset = new Date(attempt.server_now).getTime() - Date.now();
+            setDeadline({ at: new Date(attempt.deadline_at).getTime(), offset });
+          });
         }
       })
-      .catch(() => setError('Não foi possível carregar o exame.'))
+      .catch((err) => setError(err instanceof ApiError && err.code === 'no_attempts_left' ? 'Você já usou todas as tentativas deste exame.' : 'Não foi possível carregar o exame.'))
       .finally(() => setLoading(false));
   }, [lessonId, blockId]);
 
@@ -91,7 +102,6 @@ export default function ExamPage() {
     hasSubmitted.current = true;
     setSubmitting(true);
     setSubmitError(null);
-    if (timerRef.current) clearTimeout(timerRef.current);
 
     const answersArr = Object.entries(answers).map(([question_id, option_id]) => ({
       question_id, option_id,
@@ -104,18 +114,46 @@ export default function ExamPage() {
       setTimeLeft(null);
     } catch (e: unknown) {
       hasSubmitted.current = false;
-      setSubmitError(e instanceof Error ? e.message : 'Erro ao enviar respostas.');
+      if (e instanceof ApiError && e.code === 'time_expired') {
+        hasSubmitted.current = true;
+        sessionStorage.removeItem(sessionKey(blockId));
+        setExpired(true);
+        setTimeLeft(null);
+        setSubmitError(e.message);
+      } else if (e instanceof ApiError && e.code === 'attempt_required') {
+        // a tentativa não existe mais no servidor: reabre e pede para enviar de novo
+        await studentApi.startAttempt(blockId).catch(() => {});
+        setSubmitError('A tentativa foi reaberta. Envie as respostas novamente.');
+      } else {
+        setSubmitError(e instanceof Error ? e.message : 'Erro ao enviar respostas.');
+      }
     } finally {
       setSubmitting(false);
     }
   }, [block, answers, blockId]);
 
+  // anuncia os marcos do tempo (leitor de tela) sem narrar cada segundo
   useEffect(() => {
     if (timeLeft === null || result) return;
-    if (timeLeft <= 0) { handleSubmit(); return; }
-    timerRef.current = setTimeout(() => setTimeLeft(t => (t ?? 1) - 1), 1000);
-    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
-  }, [timeLeft, result, handleSubmit]);
+    const marks: Record<number, string> = {
+      300: 'Faltam 5 minutos.', 120: 'Faltam 2 minutos.', 60: 'Falta 1 minuto.', 10: 'Faltam 10 segundos. O exame será enviado ao zerar.',
+    };
+    if (marks[timeLeft]) setTimeNotice(marks[timeLeft]);
+  }, [timeLeft, result]);
+
+  // a cada segundo recalcula o que falta a partir do prazo guardado no servidor (não acumula atraso)
+  useEffect(() => {
+    if (!deadline || result || expired) return;
+    const tick = () => setTimeLeft(Math.max(0, Math.ceil((deadline.at - (Date.now() + deadline.offset)) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [deadline, result, expired]);
+
+  useEffect(() => {
+    if (timeLeft === null || result || expired) return;
+    if (timeLeft <= 0) handleSubmit();
+  }, [timeLeft, result, expired, handleSubmit]);
 
   useEffect(() => {
     if (result) return;
@@ -160,7 +198,7 @@ export default function ExamPage() {
       {error ?? 'Erro ao carregar exame.'}
       <div className="mt-4">
         <Link href={`/student/courses/${courseId}/lessons/${lessonId}`}
-          className="text-teal-600 hover:underline text-sm">
+          className="text-primary hover:underline text-sm">
           Voltar à aula
         </Link>
       </div>
@@ -173,7 +211,7 @@ export default function ExamPage() {
       Quiz não configurado neste bloco.
       <div className="mt-4">
         <Link href={`/student/courses/${courseId}/lessons/${lessonId}`}
-          className="text-teal-600 hover:underline text-sm">
+          className="text-primary hover:underline text-sm">
           Voltar à aula
         </Link>
       </div>
@@ -186,31 +224,38 @@ export default function ExamPage() {
   const isTimeWarning = timeLeft !== null && timeLeft <= 120;
 
   const blockColors = {
-    exam:         { header: 'bg-red-50 border-red-100',   info: 'text-red-700',   btn: 'bg-red-600 hover:bg-red-700',   spinner: 'text-red-600' },
-    activity:     { header: 'bg-green-50 border-green-100', info: 'text-green-700', btn: 'bg-green-600 hover:bg-green-700', spinner: 'text-green-600' },
-    consolidation:{ header: 'bg-orange-50 border-orange-100', info: 'text-orange-700', btn: 'bg-orange-600 hover:bg-orange-700', spinner: 'text-orange-600' },
+    exam:         { header: 'bg-red-50 border-red-100',   info: 'text-red-700',   btn: 'bg-primary hover:bg-primary-hover',   spinner: 'text-red-600' },
+    activity:     { header: 'bg-green-50 border-green-100', info: 'text-green-700', btn: 'bg-primary hover:bg-primary-hover', spinner: 'text-green-600' },
+    consolidation:{ header: 'bg-orange-50 border-orange-100', info: 'text-orange-700', btn: 'bg-primary hover:bg-primary-hover', spinner: 'text-orange-600' },
   } as const;
   const colors = blockColors[(block.block_type as keyof typeof blockColors)] ?? blockColors.exam;
 
   if (result) {
     return (
       <div className="max-w-2xl mx-auto py-8 px-4">
-        <div className={`rounded-2xl border p-8 text-center mb-6 ${result.passed ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
-          {result.passed
-            ? <Trophy className="w-16 h-16 text-green-500 mx-auto mb-4" />
-            : <XCircle className="w-16 h-16 text-red-400 mx-auto mb-4" />}
-          <h1 className={`text-2xl font-bold mb-2 ${result.passed ? 'text-green-700' : 'text-red-600'}`}>
-            {result.passed ? 'Aprovado!' : 'Não aprovado'}
-          </h1>
-          <p className={`text-lg mb-1 ${result.passed ? 'text-green-600' : 'text-red-500'}`}>
-            {result.score} / {result.total_score} pts · {result.score_percent}%
-          </p>
+        {(() => {
+          const tone = resultTone(result.passed, block.activity?.passing_score);
+          const style = resultStyle[tone];
+          return (
+            <div role="status" className={`rounded-2xl border p-8 text-center mb-6 ${style.box}`}>
+              {tone === 'pass'
+                ? <Trophy className="w-16 h-16 text-green-700 mx-auto mb-4" aria-hidden="true" />
+                : tone === 'fail'
+                ? <XCircle className="w-16 h-16 text-red-700 mx-auto mb-4" aria-hidden="true" />
+                : <CheckCircle2 className="w-16 h-16 text-slate-600 mx-auto mb-4" aria-hidden="true" />}
+              <h1 className={`text-2xl font-bold mb-2 ${style.title}`}>{style.heading(result.passed)}</h1>
+              <p className={`text-lg mb-1 ${style.text}`}>
+                {formatNumber(result.score)} / {formatNumber(result.total_score)} pts · {result.score_percent}%
+              </p>
+              {!!result.blank_questions && (
+                <p className="text-sm text-slate-700 mb-1">{result.blank_questions} questão(ões) ficaram em branco</p>
+              )}
           {block.activity?.passing_score != null && (
             <p className="text-sm text-slate-500 mb-2">
               Mínimo para aprovação: {block.activity.passing_score}%
             </p>
           )}
-          <p className="text-sm text-slate-400 mb-6">
+          <p className="text-sm text-slate-500 mb-6">
             Tentativa {result.attempt_number}
             {result.max_attempts < 9999 ? ` de ${result.max_attempts}` : ''}
           </p>
@@ -231,12 +276,14 @@ export default function ExamPage() {
           </div>
 
           <Link href={`/student/courses/${courseId}/lessons/${lessonId}`}>
-            <Button className="bg-teal-600 hover:bg-teal-700">
+            <Button className="bg-primary hover:bg-primary-hover">
               <ArrowLeft className="w-4 h-4 mr-2" />
               Voltar à Aula
             </Button>
           </Link>
-        </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -270,8 +317,9 @@ export default function ExamPage() {
       <div className="sticky top-0 bg-white border-b border-slate-200 py-3 mb-6 z-10">
         <div className="flex items-center gap-3 mb-2">
           <button onClick={() => setShowLeaveWarning(true)}
+            aria-label="Sair do exame"
             className="p-1.5 hover:bg-slate-100 rounded-lg transition-colors flex-shrink-0">
-            <ArrowLeft className="w-5 h-5 text-slate-500" />
+            <ArrowLeft className="w-5 h-5 text-slate-600" aria-hidden="true" />
           </button>
           <div className="flex-1 min-w-0">
             <h1 className="font-bold text-slate-800 truncate">{block.title}</h1>
@@ -280,14 +328,26 @@ export default function ExamPage() {
             </p>
           </div>
           {timeLeft !== null && (
-            <div className={`flex items-center gap-1.5 text-sm font-mono font-bold px-3 py-1.5 rounded-lg flex-shrink-0 ${isTimeWarning ? 'bg-red-100 text-red-700 animate-pulse' : 'bg-slate-100 text-slate-700'}`}>
-              <Clock className="w-4 h-4" />
+            <div
+              role="timer"
+              aria-label={`Tempo restante: ${formatTime(timeLeft)}`}
+              className={`flex items-center gap-1.5 text-sm font-mono font-bold px-3 py-1.5 rounded-lg flex-shrink-0 ${isTimeWarning ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-700'}`}
+            >
+              {isTimeWarning ? <AlertTriangle className="w-4 h-4" aria-hidden="true" /> : <Clock className="w-4 h-4" aria-hidden="true" />}
               {formatTime(timeLeft)}
+              {isTimeWarning && <span className="font-sans text-xs font-semibold">Pouco tempo</span>}
             </div>
           )}
         </div>
         <Progress value={progressPct} className="h-1.5" />
+        <p role="status" className="sr-only">{timeNotice}</p>
       </div>
+
+      {preview && (
+        <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          Pré-visualização: você vê o exame como o estudante, mas o tempo não corre e as respostas não são enviadas.
+        </p>
+      )}
 
       <div className={`${colors.header} border rounded-xl p-4 mb-6 flex flex-wrap gap-4 text-sm ${colors.info}`}>
         <span className="font-medium">{quiz.title}</span>
@@ -305,10 +365,11 @@ export default function ExamPage() {
 
       <div className="space-y-5">
         {quiz.questions.map((q: StudentBlockQuizQuestion, idx: number) => (
-          <div key={q.id}
-            className={`rounded-xl border p-5 transition-colors ${answers[q.id] ? 'border-teal-200 bg-white' : 'border-slate-200 bg-white'}`}>
-            <div className="flex items-start gap-3 mb-4">
-              <span className={`flex-shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${answers[q.id] ? 'bg-teal-100 text-teal-700' : 'bg-slate-100 text-slate-600'}`}>
+          <fieldset key={q.id}
+            className={`rounded-xl border p-5 transition-colors ${answers[q.id] ? 'border-primary-soft-border bg-white' : 'border-slate-200 bg-white'}`}>
+            <legend className="sr-only">Questão {idx + 1}: {q.statement}</legend>
+            <div className="flex items-start gap-3 mb-4" aria-hidden="true">
+              <span className={`flex-shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${answers[q.id] ? 'bg-primary-soft text-primary' : 'bg-slate-100 text-slate-600'}`}>
                 {idx + 1}
               </span>
               <p className="font-medium text-slate-800 text-sm leading-relaxed">{q.statement}</p>
@@ -316,42 +377,64 @@ export default function ExamPage() {
             <div className="space-y-2 pl-10">
               {q.options.map(opt => (
                 <label key={opt.id}
-                  className={`flex items-start gap-3 p-3 rounded-xl cursor-pointer border transition-all text-sm ${answers[q.id] === opt.id ? 'bg-teal-50 border-teal-400 text-teal-800 font-medium' : 'bg-slate-50 border-slate-200 hover:border-teal-300 hover:bg-teal-50/50 text-slate-700'}`}>
+                  className={`flex items-start gap-3 p-3 rounded-xl cursor-pointer border transition-all text-sm ${answers[q.id] === opt.id ? 'bg-primary-soft border-primary text-primary-soft-foreground font-medium' : 'bg-slate-50 border-slate-200 hover:border-primary-soft-border hover:bg-primary-soft/50 text-slate-700'}`}>
                   <input type="radio" name={q.id} value={opt.id}
                     checked={answers[q.id] === opt.id}
                     onChange={() => setAnswer(q.id, opt.id)}
-                    className="mt-0.5 accent-teal-600 flex-shrink-0" />
+                    className="mt-0.5 accent-primary flex-shrink-0" />
                   {opt.option_text}
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
         ))}
       </div>
 
       <div className="mt-8 pt-6 border-t border-slate-200 space-y-3">
         {submitError && (
-          <div className="flex items-center gap-2 text-red-600 text-sm">
+          <div role="alert" className="flex items-center gap-2 text-red-600 text-sm">
             <AlertTriangle className="w-4 h-4" />{submitError}
           </div>
         )}
-        <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+        <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
           <span>
             {totalQuestions - answeredCount > 0
               ? `${totalQuestions - answeredCount} questão(ões) sem resposta — contarão como zero`
               : 'Todas as questões respondidas'}
           </span>
-          <Badge variant="outline" className={progressPct === 100 ? 'text-teal-600 border-teal-300' : ''}>
+          <Badge variant="outline" className={progressPct === 100 ? 'text-primary border-primary-soft-border' : ''}>
             {progressPct}%
           </Badge>
         </div>
-        <Button onClick={handleSubmit} disabled={submitting || answeredCount === 0}
+        {expired ? (
+          <Link href={`/student/courses/${courseId}/lessons/${lessonId}`}>
+            <Button className="w-full" size="lg"><ArrowLeft className="w-4 h-4 mr-2" />Voltar à Aula</Button>
+          </Link>
+        ) : (
+        <Button onClick={() => (totalQuestions - answeredCount > 0 ? setConfirmBlank(true) : handleSubmit())} disabled={preview || submitting || answeredCount === 0}
           className={`w-full ${colors.btn} text-white`} size="lg">
           {submitting
             ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Enviando...</>
             : <><CheckCircle2 className="w-4 h-4 mr-2" />Finalizar Exame ({answeredCount}/{totalQuestions})</>}
         </Button>
+        )}
       </div>
+
+      <AlertDialog open={confirmBlank} onOpenChange={setConfirmBlank}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Enviar com questões em branco?</AlertDialogTitle>
+            <ModalIllustration name="enviarQuizBranco" />
+            <AlertDialogDescription>
+              {totalQuestions - answeredCount} questão(ões) sem resposta contarão como zero. Depois do envio não dá para alterar.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Voltar ao exame</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { setConfirmBlank(false); handleSubmit(); }}>Enviar mesmo assim</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

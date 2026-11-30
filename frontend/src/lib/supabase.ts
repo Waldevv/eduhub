@@ -7,7 +7,7 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export async function uploadFile(file: File): Promise<string> {
   const ext = file.name.split('.').pop();
-  const path = `uploads/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+  const path = `uploads/${Date.now()}-${crypto.randomUUID()}.${ext}`;
 
   const { error } = await supabase.storage
     .from('eduhub-files')

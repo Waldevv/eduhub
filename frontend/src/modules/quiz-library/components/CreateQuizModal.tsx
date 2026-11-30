@@ -60,7 +60,7 @@ export function CreateQuizModal({ isOpen, onClose, onSave }: CreateQuizModalProp
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancelar</Button>
-            <Button type="submit" disabled={!title.trim() || saving} className="bg-teal-700 hover:bg-teal-800">
+            <Button type="submit" disabled={!title.trim() || saving} className="bg-primary hover:bg-primary-hover">
               {saving ? 'Criando...' : 'Criar Quiz'}
             </Button>
           </DialogFooter>

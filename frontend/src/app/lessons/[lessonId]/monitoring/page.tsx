@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Crumbs } from '@/components/layout/Crumbs';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Input } from '@/components/ui/input';
@@ -17,7 +18,7 @@ import {
 } from '@/components/ui/select';
 import {
   ArrowLeft, Search, AlertCircle, CheckCircle, Clock,
-  MessageSquare, TrendingUp, TrendingDown, Filter, Loader2,
+  MessageSquare, TrendingUp, TrendingDown, Filter, Loader2, Eye,
 } from 'lucide-react';
 import { teacherApi, UnitProgressData } from '@/lib/api';
 
@@ -81,7 +82,7 @@ export default function Monitoring() {
 
   const filtered = students.filter((s) => {
     const matchName = s.name.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchStatus = filterStatus === 'all' || s.status === filterStatus;
+    const matchStatus = filterStatus === 'all' || (filterStatus === 'at_risk' ? s.risk.is_at_risk : s.status === filterStatus);
     return matchName && matchStatus;
   });
 
@@ -89,7 +90,7 @@ export default function Monitoring() {
     total:       students.length,
     completed:   students.filter(s => s.status === 'completed').length,
     inProgress:  students.filter(s => s.status === 'in_progress').length,
-    atRisk:      students.filter(s => s.status === 'at_risk' || s.status === 'not_started').length,
+    atRisk:      students.filter(s => s.risk.is_at_risk).length,
     avgProgress: students.length > 0
       ? Math.round(students.reduce((acc, s) => acc + s.progress, 0) / students.length)
       : 0,
@@ -98,6 +99,9 @@ export default function Monitoring() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-6 pt-4">
+          <Crumbs items={[{ label: 'Cursos', href: '/courses' }, { label: data.course.title, href: `/courses/${unit.course_id}` }, { label: unit.title, href: `/lessons/${unit.id}/published` }, { label: 'Monitoramento' }]} />
+        </div>
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center gap-4">
           <Link href={`/courses/${unit.course_id}`}>
             <Button variant="ghost" size="sm">
@@ -108,6 +112,9 @@ export default function Monitoring() {
             <h1 className="text-2xl font-semibold text-slate-900">Monitoramento — {unit.title}</h1>
             <p className="text-sm text-slate-600 mt-1">Progresso e participação individual dos estudantes</p>
           </div>
+          <Button variant="outline" size="sm" className="ml-auto" asChild>
+            <Link href={`/student/courses/${unit.course_id}/lessons/${unit.id}?preview=1`}><Eye className="w-4 h-4 mr-2" />Visualizar como Estudante</Link>
+          </Button>
         </div>
       </header>
 
@@ -146,7 +153,7 @@ export default function Monitoring() {
           <Card>
             <CardContent className="pt-6">
               <p className="text-sm text-slate-600">Progresso Médio</p>
-              <p className="text-3xl font-semibold text-indigo-600 mt-1">{stats.avgProgress}%</p>
+              <p className="text-3xl font-semibold text-primary mt-1">{stats.avgProgress}%</p>
             </CardContent>
           </Card>
         </div>
@@ -155,8 +162,8 @@ export default function Monitoring() {
           <CardContent className="pt-6">
             <div className="flex flex-col md:flex-row gap-4">
               <div className="flex-1 relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <Input
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <Input aria-label="Buscar estudante"
                   placeholder="Buscar por nome do estudante..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
@@ -164,7 +171,7 @@ export default function Monitoring() {
                 />
               </div>
               <Select value={filterStatus} onValueChange={setFilterStatus}>
-                <SelectTrigger className="w-full md:w-[200px]">
+                <SelectTrigger aria-label="Filtrar por status" className="w-full md:w-[200px]">
                   <Filter className="w-4 h-4 mr-2" />
                   <SelectValue placeholder="Filtrar por status" />
                 </SelectTrigger>
@@ -225,7 +232,7 @@ export default function Monitoring() {
                         <TableCell className="sticky left-0 bg-white z-10">
                           <div className="flex items-center gap-2">
                             <Avatar className="w-8 h-8">
-                              <AvatarFallback className="bg-indigo-100 text-indigo-700 text-xs">
+                              <AvatarFallback className="bg-primary-soft text-primary text-xs">
                                 {student.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
                               </AvatarFallback>
                             </Avatar>
@@ -292,8 +299,16 @@ export default function Monitoring() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-orange-800">
-                {stats.atRisk} estudante{stats.atRisk !== 1 ? 's' : ''} {stats.atRisk !== 1 ? 'estão' : 'está'} com baixo progresso ou sem acessar há mais de 2 dias.
+                {stats.atRisk} estudante{stats.atRisk !== 1 ? 's' : ''} {stats.atRisk !== 1 ? 'estão' : 'está'} em risco.
               </p>
+              {stats.atRisk > 0 && (
+                <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-orange-900">
+                  {students.filter(s => s.risk.is_at_risk).slice(0, 5).map(s => (
+                    <li key={s.id}><strong>{s.name}</strong>: {s.risk.reason}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3 text-xs text-orange-800">Critério: ainda não iniciou, ou menos de 50% concluído e sem atividade há 2 dias ou mais.</p>
             </CardContent>
           </Card>
           <Card className="border-green-200 bg-green-50">

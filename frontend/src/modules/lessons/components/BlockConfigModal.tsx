@@ -26,6 +26,8 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Checkbox } from "@/components/ui/checkbox";
+import { QuizPicker } from "@/modules/lessons/components/QuizPicker";
+import { DiscordRequirementDialog } from "@/modules/courses/components/DiscordRequirementDialog";
 import { AlertTriangle, Link2, Hash, Volume2, MessageSquare, AlignLeft, Server } from "lucide-react";
 
 interface BlockConfigModalProps {
@@ -35,9 +37,17 @@ interface BlockConfigModalProps {
   onSave: (block: Block) => void;
   allBlocks?: Block[];
   courseId?: string;
+  /** Chamado antes de sair para autorizar o Discord (para guardar o que está sendo editado). */
+  onBeforeDiscordConnect?: () => void;
 }
 
-export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [], courseId }: BlockConfigModalProps) {
+const ACTIVITY_TYPE_HINTS: Record<string, string> = {
+  quiz: 'Perguntas com correção automática. Ex.: 5 questões de múltipla escolha sobre o conteúdo da aula.',
+  assignment: 'O estudante envia um arquivo, texto ou link e você corrige. Ex.: um resumo em PDF ou um relatório.',
+  link: 'O estudante faz a atividade em outro site. Ex.: um formulário, um simulador ou um exercício online.',
+};
+
+export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [], courseId, onBeforeDiscordConnect }: BlockConfigModalProps) {
   const [editedBlock, setEditedBlock] = useState<Block | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -48,6 +58,7 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
   const [discordServer, setDiscordServer] = useState<DiscordServer | null | 'loading'>('loading');
   const [botActive, setBotActive] = useState(false);
   const [hasCommunity, setHasCommunity] = useState(false);
+  const [guidedGateOpen, setGuidedGateOpen] = useState(false);
   const [existingChannels, setExistingChannels] = useState<{ id: string; name: string; type: number }[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const materialFileInputRef = useRef<HTMLInputElement>(null);
@@ -86,23 +97,31 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
     setMaterialUploadError(null);
   }, [block]);
 
+  // a lista também recarrega ao voltar para esta aba (ex.: depois de adicionar perguntas a um quiz)
+  const reloadQuizzes = () => quizzesApi.list().then(setQuizzes).catch(() => {});
+
+  const loadDiscordState = () => {
+    if (!courseId) return;
+    setDiscordServer('loading');
+    discordApi.getServer(courseId)
+      .then(async (server) => {
+        setDiscordServer(server);
+        const { inGuild, hasCommunity: hc } = await discordApi.checkBotStatus(server.discord_guild_id);
+        setBotActive(inGuild);
+        setHasCommunity(hc ?? false);
+        if (inGuild) {
+          discordApi.getChannels(server.discord_guild_id).then(setExistingChannels).catch(() => {});
+        }
+      })
+      .catch(() => { setDiscordServer(null); setBotActive(false); });
+  };
+
   useEffect(() => {
     if (!isOpen) return;
-    quizzesApi.list().then(setQuizzes).catch(() => {});
-    if ((block?.type === 'interaction' || block?.type === 'consolidation') && courseId) {
-      setDiscordServer('loading');
-      discordApi.getServer(courseId)
-        .then(async (server) => {
-          setDiscordServer(server);
-          const { inGuild, hasCommunity: hc } = await discordApi.checkBotStatus(server.discord_guild_id);
-          setBotActive(inGuild);
-          setHasCommunity(hc ?? false);
-          if (inGuild) {
-            discordApi.getChannels(server.discord_guild_id).then(setExistingChannels).catch(() => {});
-          }
-        })
-        .catch(() => { setDiscordServer(null); setBotActive(false); });
-    }
+    reloadQuizzes();
+    window.addEventListener('focus', reloadQuizzes);
+    if (block?.type === 'interaction' || block?.type === 'consolidation') loadDiscordState();
+    return () => window.removeEventListener('focus', reloadQuizzes);
   }, [isOpen, block?.type, courseId]);
 
   if (!editedBlock) return null;
@@ -158,7 +177,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
   const getTotalWeight = () => {
     const weights = editedBlock.config?.weights || {};
-    return Object.values(weights).reduce((sum, w) => sum + w, 0) || 1;
+    const selected = editedBlock.config?.selectedBlocks || [];
+    return selected.reduce((sum, id) => sum + (weights[id] ?? 1), 0) || 1;
   };
 
   const prevBlocks = allBlocks.filter(
@@ -171,6 +191,7 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
   };
 
   return (
+    <>
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
@@ -181,18 +202,18 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
         <div className="space-y-6 py-4">
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Título do Bloco</Label>
-              <Input
+              <Label htmlFor="bc-1">Título do Bloco</Label>
+              <Input id="bc-1"
                 value={editedBlock.title}
                 onChange={(e) => setEditedBlock({ ...editedBlock, title: e.target.value })}
               />
             </div>
             <div className="flex items-center justify-between">
               <div>
-                <Label>Bloco Obrigatório</Label>
+                <Label htmlFor="bc-2">Bloco Obrigatório</Label>
                 <p className="text-sm text-slate-500">Aluno deve completar para prosseguir</p>
               </div>
-              <Switch
+              <Switch id="bc-2"
                 checked={editedBlock.required ?? true}
                 onCheckedChange={(checked) => setEditedBlock({ ...editedBlock, required: checked })}
               />
@@ -202,12 +223,12 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
           {editedBlock.type === 'content' && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Tipo de Conteúdo</Label>
+                <Label htmlFor="bc-3">Tipo de Conteúdo</Label>
                 <Select
                   value={editedBlock.config?.contentType || 'text'}
                   onValueChange={(value) => updateConfig({ contentType: value as 'video' | 'text' | 'file' | 'external' })}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="bc-3"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="video">Vídeo</SelectItem>
                     <SelectItem value="text">Texto</SelectItem>
@@ -218,8 +239,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
               </div>
               {editedBlock.config?.contentType === 'video' && (
                 <div className="space-y-2">
-                  <Label>URL do Vídeo</Label>
-                  <Input
+                  <Label htmlFor="bc-4">URL do Vídeo</Label>
+                  <Input id="bc-4"
                     placeholder="https://youtube.com/watch?v=..."
                     value={editedBlock.config?.videoUrl || ''}
                     onChange={(e) => updateConfig({ videoUrl: e.target.value })}
@@ -228,8 +249,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
               )}
               {(!editedBlock.config?.contentType || editedBlock.config?.contentType === 'text') && (
                 <div className="space-y-2">
-                  <Label>Conteúdo em Texto</Label>
-                  <Textarea
+                  <Label htmlFor="bc-5">Conteúdo em Texto</Label>
+                  <Textarea id="bc-5"
                     rows={6}
                     placeholder="Digite ou cole o conteúdo..."
                     value={editedBlock.config?.text || ''}
@@ -263,10 +284,10 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       disabled={uploading}
-                      className="w-full border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-teal-400 hover:bg-teal-50 transition-colors disabled:opacity-50"
+                      className="w-full border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-primary hover:bg-primary-soft transition-colors disabled:opacity-50"
                     >
                       {uploading ? (
-                        <p className="text-sm text-teal-700">Enviando arquivo...</p>
+                        <p className="text-sm text-primary">Enviando arquivo...</p>
                       ) : (
                         <>
                           <p className="text-sm text-slate-600">Clique para fazer upload</p>
@@ -282,8 +303,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
               )}
               {editedBlock.config?.contentType === 'external' && (
                 <div className="space-y-2">
-                  <Label>URL do Material Externo</Label>
-                  <Input
+                  <Label htmlFor="bc-6">URL do Material Externo</Label>
+                  <Input id="bc-6"
                     placeholder="https://..."
                     value={editedBlock.config?.externalUrl || ''}
                     onChange={(e) => updateConfig({ externalUrl: e.target.value })}
@@ -296,47 +317,35 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
           {(editedBlock.type === 'activity' || editedBlock.type === 'exam') && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Tipo de Atividade</Label>
+                <Label htmlFor="bc-7">Tipo de Atividade</Label>
                 <Select
                   value={editedBlock.config?.activityType || 'quiz'}
                   onValueChange={(value) => updateConfig({ activityType: value as 'quiz' | 'assignment' | 'link' })}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="bc-7"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="quiz">Quiz / Questionário</SelectItem>
                     <SelectItem value="assignment">Tarefa / Entrega</SelectItem>
                     <SelectItem value="link">Link Externo</SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="text-xs text-slate-500">
+                  {ACTIVITY_TYPE_HINTS[editedBlock.config?.activityType || 'quiz']}
+                </p>
               </div>
 
               {(!editedBlock.config?.activityType || editedBlock.config?.activityType === 'quiz') && (
                 <div className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>Selecionar Quiz</Label>
-                    <Select
-                      value={editedBlock.config?.quizId || ''}
-                      onValueChange={(value) => updateConfig({ quizId: value })}
-                    >
-                      <SelectTrigger><SelectValue placeholder={quizzes.length === 0 ? 'Nenhum quiz disponível' : 'Escolha um quiz'} /></SelectTrigger>
-                      <SelectContent>
-                        {quizzes.map((q) => (
-                          <SelectItem key={q.id} value={q.id}>
-                            {q.title} ({q._count?.questions ?? 0} questões)
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {quizzes.length === 0 && (
-                      <p className="text-xs text-slate-500">
-                        Crie quizzes no <a href="/quiz-library" target="_blank" className="text-teal-700 underline">Banco de Questões</a> antes de usar aqui.
-                      </p>
-                    )}
-                  </div>
+                  <QuizPicker
+                    quizzes={quizzes}
+                    value={editedBlock.config?.quizId}
+                    onChange={(quizId) => updateConfig({ quizId })}
+                    onReload={reloadQuizzes}
+                  />
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label>Pontuação Máxima <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
-                      <Input
+                      <Label htmlFor="bc-8">Pontuação Máxima <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
+                      <Input id="bc-8"
                         type="number"
                         min="0"
                         value={String(editedBlock.config?.maxScore ?? 10)}
@@ -345,8 +354,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Tempo Limite (min) <span className="text-slate-400 font-normal text-xs ml-1">opcional</span></Label>
-                      <Input
+                      <Label htmlFor="bc-9">Tempo Limite (min) <span className="text-slate-500 font-normal text-xs ml-1">opcional</span></Label>
+                      <Input id="bc-9"
                         type="number"
                         placeholder="30"
                         value={String(editedBlock.config?.timeLimit || '')}
@@ -360,8 +369,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
               {editedBlock.config?.activityType === 'assignment' && (
                 <div className="space-y-4">
                   <div className="space-y-2">
-                    <Label>Descrição da Tarefa</Label>
-                    <Textarea
+                    <Label htmlFor="bc-10">Descrição da Tarefa</Label>
+                    <Textarea id="bc-10"
                       rows={4}
                       placeholder="Descreva o que os estudantes devem fazer..."
                       value={editedBlock.config?.description || ''}
@@ -370,8 +379,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Material de Apoio</Label>
-                    <div className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                    <Label id="bc-material-a">Material de Apoio</Label>
+                    <div role="radiogroup" aria-labelledby="bc-material-a" className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                       {(['none', 'file', 'link'] as const).map((opt) => {
                         const labels = { none: 'Nenhum', file: 'Arquivo', link: 'Link' };
                         const current = editedBlock.config?.materialType === opt || (!editedBlock.config?.materialType && opt === 'none');
@@ -379,8 +388,10 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                           <button
                             key={opt}
                             type="button"
+                            role="radio"
+                            aria-checked={current}
                             onClick={() => updateConfig({ materialType: opt, materialUrl: undefined, estimatedTime: undefined })}
-                            className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+                            className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
                           >
                             {labels[opt]}
                           </button>
@@ -414,10 +425,10 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                             type="button"
                             onClick={() => materialFileInputRef.current?.click()}
                             disabled={materialUploading}
-                            className="w-full border-2 border-dashed border-slate-300 rounded-lg p-4 text-center hover:border-teal-400 hover:bg-teal-50 transition-colors disabled:opacity-50"
+                            className="w-full border-2 border-dashed border-slate-300 rounded-lg p-4 text-center hover:border-primary hover:bg-primary-soft transition-colors disabled:opacity-50"
                           >
                             {materialUploading ? (
-                              <p className="text-sm text-teal-700">Enviando...</p>
+                              <p className="text-sm text-primary">Enviando...</p>
                             ) : (
                               <>
                                 <p className="text-sm text-slate-600">Clique para fazer upload</p>
@@ -432,7 +443,7 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                     {editedBlock.config?.materialType === 'link' && (
                       <div className="mt-2 space-y-1">
-                        <Input
+                        <Input id="bc-11" aria-label="Link do material de apoio"
                           placeholder="https://..."
                           value={editedBlock.config?.materialUrl || ''}
                           onChange={(e) => updateConfig({ materialUrl: e.target.value })}
@@ -444,8 +455,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label>Pontuação Máxima</Label>
-                      <Input
+                      <Label htmlFor="bc-12">Pontuação Máxima</Label>
+                      <Input id="bc-12"
                         type="number"
                         placeholder="100"
                         value={String(editedBlock.config?.maxScore || '')}
@@ -453,8 +464,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Prazo (dias)</Label>
-                      <Input
+                      <Label htmlFor="bc-13">Prazo (dias)</Label>
+                      <Input id="bc-13"
                         type="number"
                         placeholder="7"
                         value={String(editedBlock.config?.deadline || '')}
@@ -464,12 +475,12 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Tipo de Entrega</Label>
+                    <Label htmlFor="bc-14">Tipo de Entrega</Label>
                     <Select
                       value={editedBlock.config?.submissionType || 'file_upload'}
                       onValueChange={(value) => updateConfig({ submissionType: value as 'file_upload' | 'text' | 'link' | 'file_text' })}
                     >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectTrigger id="bc-14"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="file_upload">Upload de Arquivo</SelectItem>
                         <SelectItem value="text">Texto</SelectItem>
@@ -481,10 +492,10 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   <div className="flex items-center justify-between">
                     <div>
-                      <Label>Permitir entrega atrasada</Label>
+                      <Label htmlFor="bc-15">Permitir entrega atrasada</Label>
                       <p className="text-sm text-slate-500">Com penalidade de pontos</p>
                     </div>
-                    <Switch
+                    <Switch id="bc-15"
                       checked={editedBlock.config?.allowLateSubmission ?? false}
                       onCheckedChange={(checked) => updateConfig({ allowLateSubmission: checked })}
                     />
@@ -494,8 +505,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
               {editedBlock.config?.activityType === 'link' && (
                 <div className="space-y-2">
-                  <Label>URL da Atividade</Label>
-                  <Input
+                  <Label htmlFor="bc-16">URL da Atividade</Label>
+                  <Input id="bc-16"
                     placeholder="https://..."
                     value={editedBlock.config?.externalUrl || ''}
                     onChange={(e) => updateConfig({ externalUrl: e.target.value })}
@@ -538,8 +549,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                   </div>
 
                   <div className="space-y-2">
-                    <Label>Tipo de Interação</Label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <Label id="bc-group-4766-1">Tipo de Interação</Label>
+                    <div role="radiogroup" aria-labelledby="bc-group-4766-1" className="grid grid-cols-2 gap-2">
                       {([
                         { value: 'text',   label: 'Canal de Texto', icon: Hash },
                         { value: 'forum',  label: 'Fórum',          icon: AlignLeft },
@@ -548,10 +559,10 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                       ] as const).map(({ value, label, icon: Icon }) => {
                         const active = (editedBlock.config?.interactionType || 'text') === value;
                         return (
-                          <button key={value} type="button"
+                          <button key={value} type="button" role="radio" aria-checked={active}
                             onClick={() => updateConfig({ interactionType: value, ...(value !== 'thread' ? { channelSource: 'new', existingChannelId: undefined } : {}) })}
                             className={`flex items-center gap-2 p-3 rounded-lg border text-sm font-medium transition-colors text-left ${
-                              active ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                              active ? 'border-primary bg-primary-soft text-primary-soft-foreground' : 'border-slate-200 hover:bg-slate-50 text-slate-700'
                             }`}>
                             <Icon className="w-4 h-4 flex-shrink-0" />{label}
                           </button>
@@ -562,14 +573,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   {editedBlock.config?.interactionType === 'thread' && (
                     <div className="space-y-2">
-                      <Label>Canal no Discord</Label>
-                      <div className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                      <Label id="bc-group-9444-1">Canal no Discord</Label>
+                      <div role="radiogroup" aria-labelledby="bc-group-9444-1" className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                         {(['new', 'existing'] as const).map((opt) => {
                           const current = (editedBlock.config?.channelSource || 'new') === opt;
                           return (
-                            <button key={opt} type="button"
+                            <button key={opt} type="button" role="radio" aria-checked={current}
                               onClick={() => updateConfig({ channelSource: opt, existingChannelId: undefined })}
-                              className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                              className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                               {opt === 'new' ? '✦ Criar novo (recomendado)' : 'Selecionar existente'}
                             </button>
                           );
@@ -580,8 +591,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   {(editedBlock.config?.channelSource || 'new') === 'new' ? (
                     <div className="space-y-2">
-                      <Label>Nome do Canal</Label>
-                      <Input
+                      <Label htmlFor="bc-17">Nome do Canal</Label>
+                      <Input id="bc-17"
                         placeholder="ex: discussao-aula-1"
                         value={editedBlock.config?.channelName || ''}
                         onChange={(e) => updateConfig({ channelName: e.target.value })}
@@ -590,12 +601,12 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <Label>Canal Existente</Label>
+                      <Label htmlFor="bc-18">Canal Existente</Label>
                       <Select
                         value={editedBlock.config?.existingChannelId || ''}
                         onValueChange={(v) => updateConfig({ existingChannelId: v })}
                       >
-                        <SelectTrigger><SelectValue placeholder="Selecione um canal" /></SelectTrigger>
+                        <SelectTrigger id="bc-18"><SelectValue placeholder="Selecione um canal" /></SelectTrigger>
                         <SelectContent>
                           {existingChannels.map((c) => (
                             <SelectItem key={c.id} value={c.id}>
@@ -604,17 +615,17 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                           ))}
                         </SelectContent>
                       </Select>
-                      <p className="text-xs text-slate-400">Este canal não será reorganizado — permanece onde está no Discord.</p>
+                      <p className="text-xs text-slate-500">Este canal não será reorganizado — permanece onde está no Discord.</p>
                     </div>
                   )}
 
                   {editedBlock.config?.interactionType === 'thread' && (
                     <div className="space-y-2">
-                      <Label>
+                      <Label htmlFor="bc-19">
                         Nome do Tópico{' '}
                         <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span>
                       </Label>
-                      <Input
+                      <Input id="bc-19"
                         placeholder="ex: Discussão sobre o tema da aula..."
                         value={editedBlock.config?.topicName || ''}
                         onChange={(e) => updateConfig({ topicName: e.target.value })}
@@ -628,14 +639,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   {editedBlock.config?.interactionType === 'voice' && (
                     <div className="space-y-2">
-                      <Label>Tipo de Chamada</Label>
-                      <div className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                      <Label id="bc-group-2934-1">Tipo de Chamada</Label>
+                      <div role="radiogroup" aria-labelledby="bc-group-2934-1" className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                         {(['voice', 'stage'] as const).map((opt) => {
                           const current = (editedBlock.config?.callType || 'voice') === opt;
                           return (
-                            <button key={opt} type="button"
+                            <button key={opt} type="button" role="radio" aria-checked={current}
                               onClick={() => updateConfig({ callType: opt })}
-                              className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                              className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                               {opt === 'voice' ? 'Voz' : 'Palco'}
                             </button>
                           );
@@ -665,11 +676,11 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                   {editedBlock.config?.interactionType === 'voice' && (
                     <div className="space-y-3">
                       <div className="space-y-2">
-                        <Label>
+                        <Label htmlFor="bc-20">
                           Data e Hora do Evento{' '}
                           <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span>
                         </Label>
-                        <Input
+                        <Input id="bc-20"
                           type="datetime-local"
                           min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000 + 3600000).toISOString().slice(0, 16)}
                           value={editedBlock.config?.scheduledAt || ''}
@@ -684,8 +695,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                         )}
                       </div>
                       <div className="space-y-2">
-                        <Label>Descrição do Evento <span className="text-slate-400 font-normal text-xs ml-1">opcional</span></Label>
-                        <Textarea
+                        <Label htmlFor="bc-21">Descrição do Evento <span className="text-slate-500 font-normal text-xs ml-1">opcional</span></Label>
+                        <Textarea id="bc-21"
                           rows={3}
                           placeholder="Descreva o que será abordado nesta chamada..."
                           value={editedBlock.config?.eventDescription || ''}
@@ -693,8 +704,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Janela de entrada <span className="text-slate-400 font-normal text-xs ml-1">minutos após o início</span></Label>
-                        <Input
+                        <Label htmlFor="bc-22">Janela de entrada <span className="text-slate-500 font-normal text-xs ml-1">minutos após o início</span></Label>
+                        <Input id="bc-22"
                           type="number"
                           min={5}
                           max={240}
@@ -709,11 +720,11 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
                   {editedBlock.config?.interactionType === 'thread' && (
                     <div className="space-y-2">
-                      <Label>
+                      <Label htmlFor="bc-23">
                         Mensagem Inicial{' '}
                         <span className="text-red-500 font-normal text-xs ml-1">*obrigatória</span>
                       </Label>
-                      <Textarea
+                      <Textarea id="bc-23"
                         rows={3}
                         placeholder="Mensagem de abertura do tópico (obrigatória)..."
                         value={editedBlock.config?.initialMessage || ''}
@@ -736,8 +747,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <Label>Mínimo de mensagens para concluir</Label>
-                      <Input
+                      <Label htmlFor="bc-24">Mínimo de mensagens para concluir</Label>
+                      <Input id="bc-24"
                         type="number"
                         min={1}
                         max={99}
@@ -758,12 +769,19 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
           {editedBlock.type === 'consolidation' && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Tipo de Consolidação</Label>
+                <Label htmlFor="bc-25">Tipo de Consolidação</Label>
                 <Select
                   value={editedBlock.config?.consolidationType || 'quiz'}
-                  onValueChange={(value) => updateConfig({ consolidationType: value as any })}
+                  onValueChange={(value) => {
+                    // revisão guiada cria uma chamada no Discord: exige conta conectada e servidor vinculado
+                    if (value === 'guided_stage' && courseId && editedBlock.config?.consolidationType !== 'guided_stage') {
+                      setGuidedGateOpen(true);
+                      return;
+                    }
+                    updateConfig({ consolidationType: value as any });
+                  }}
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="bc-25"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="quiz">Quiz de Revisão</SelectItem>
                     <SelectItem value="guided_stage">Revisão Guiada (Chamada)</SelectItem>
@@ -774,49 +792,39 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
 
               {(editedBlock.config?.consolidationType === 'quiz' || !editedBlock.config?.consolidationType) && (
                 <div className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>Selecionar Quiz</Label>
-                    <Select
-                      value={editedBlock.config?.quizId || ''}
-                      onValueChange={(value) => updateConfig({ quizId: value })}
-                    >
-                      <SelectTrigger><SelectValue placeholder={quizzes.length === 0 ? 'Nenhum quiz disponível' : 'Escolha um quiz'} /></SelectTrigger>
-                      <SelectContent>
-                        {quizzes.map((q) => (
-                          <SelectItem key={q.id} value={q.id}>
-                            {q.title} ({q._count?.questions ?? 0} questões)
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <QuizPicker
+                    quizzes={quizzes}
+                    value={editedBlock.config?.quizId}
+                    onChange={(quizId) => updateConfig({ quizId })}
+                    onReload={reloadQuizzes}
+                  />
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label>Pontuação Máxima <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
-                      <Input type="number" min="0" value={String(editedBlock.config?.maxScore ?? 10)} onChange={(e) => updateConfig({ maxScore: e.target.value })} className={!editedBlock.config?.maxScore ? 'border-red-300 focus-visible:ring-red-400' : ''} />
+                      <Label htmlFor="bc-26">Pontuação Máxima <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
+                      <Input id="bc-26" type="number" min="0" value={String(editedBlock.config?.maxScore ?? 10)} onChange={(e) => updateConfig({ maxScore: e.target.value })} className={!editedBlock.config?.maxScore ? 'border-red-300 focus-visible:ring-red-400' : ''} />
                     </div>
                     <div className="space-y-2">
-                      <Label>Tempo Limite (min) <span className="text-slate-400 font-normal text-xs ml-1">opcional</span></Label>
-                      <Input type="number" placeholder="30" value={String(editedBlock.config?.timeLimit || '')} onChange={(e) => updateConfig({ timeLimit: e.target.value })} />
+                      <Label htmlFor="bc-27">Tempo Limite (min) <span className="text-slate-500 font-normal text-xs ml-1">opcional</span></Label>
+                      <Input id="bc-27" type="number" placeholder="30" value={String(editedBlock.config?.timeLimit || '')} onChange={(e) => updateConfig({ timeLimit: e.target.value })} />
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label>Material de Apoio</Label>
-                    <div className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                    <Label id="bc-material-b">Material de Apoio</Label>
+                    <div role="radiogroup" aria-labelledby="bc-material-b" className="grid grid-cols-3 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                       {(['none', 'file', 'link'] as const).map((opt) => {
                         const labels = { none: 'Nenhum', file: 'Arquivo', link: 'Link' };
                         const current = editedBlock.config?.materialType === opt || (!editedBlock.config?.materialType && opt === 'none');
                         return (
-                          <button key={opt} type="button"
+                          <button key={opt} type="button" role="radio" aria-checked={current}
                             onClick={() => updateConfig({ materialType: opt, materialUrl: undefined, estimatedTime: undefined })}
-                            className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                            className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                             {labels[opt]}
                           </button>
                         );
                       })}
                     </div>
                     {editedBlock.config?.materialType === 'link' && (
-                      <Input placeholder="https://..." value={editedBlock.config?.materialUrl || ''} onChange={(e) => updateConfig({ materialUrl: e.target.value })} className="mt-2" />
+                      <Input id="bc-28" aria-label="Link do material de apoio" placeholder="https://..." value={editedBlock.config?.materialUrl || ''} onChange={(e) => updateConfig({ materialUrl: e.target.value })} className="mt-2" />
                     )}
                     {editedBlock.config?.materialType === 'file' && (
                       <div className="mt-2">
@@ -827,7 +835,7 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                           </div>
                         ) : (
                           <button type="button"
-                            className="w-full border-2 border-dashed border-slate-300 rounded-lg p-5 text-center hover:border-teal-400 hover:bg-teal-50 transition-colors"
+                            className="w-full border-2 border-dashed border-slate-300 rounded-lg p-5 text-center hover:border-primary hover:bg-primary-soft transition-colors"
                             onClick={async () => {
                               const input = document.createElement('input');
                               input.type = 'file';
@@ -870,14 +878,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                         <span className="text-sm text-green-800 font-medium">{discordServer.server_name}</span>
                       </div>
                       <div className="space-y-2">
-                        <Label>Tipo de Chamada</Label>
-                        <div className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                        <Label id="bc-group-2934-2">Tipo de Chamada</Label>
+                        <div role="radiogroup" aria-labelledby="bc-group-2934-2" className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                           {(['voice', 'stage'] as const).map((opt) => {
                             const current = (editedBlock.config?.callType || 'voice') === opt;
                             return (
-                              <button key={opt} type="button"
+                              <button key={opt} type="button" role="radio" aria-checked={current}
                                 onClick={() => updateConfig({ callType: opt })}
-                                className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                                className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                                 {opt === 'voice' ? 'Voz' : 'Palco'}
                               </button>
                             );
@@ -885,8 +893,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                         </div>
                       </div>
                       <div className="space-y-2">
-                        <Label>Nome do Canal</Label>
-                        <Input placeholder="ex: revisao-final" value={editedBlock.config?.channelName || ''} onChange={(e) => updateConfig({ channelName: e.target.value })} />
+                        <Label htmlFor="bc-29">Nome do Canal</Label>
+                        <Input id="bc-29" placeholder="ex: revisao-final" value={editedBlock.config?.channelName || ''} onChange={(e) => updateConfig({ channelName: e.target.value })} />
                       </div>
                       {editedBlock.config?.callType === 'stage' && !hasCommunity && (
                         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-start gap-2">
@@ -902,8 +910,8 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                       )}
                       <div className="space-y-3">
                         <div className="space-y-2">
-                          <Label>Data e Hora do Evento <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
-                          <Input type="datetime-local"
+                          <Label htmlFor="bc-30">Data e Hora do Evento <span className="text-red-500 font-normal text-xs ml-1">*obrigatório</span></Label>
+                          <Input id="bc-30" type="datetime-local"
                             min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000 + 3600000).toISOString().slice(0, 16)}
                             value={editedBlock.config?.scheduledAt || ''}
                             onChange={(e) => {
@@ -913,14 +921,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                             className={!editedBlock.config?.scheduledAt ? 'border-red-300 focus-visible:ring-red-400' : ''} />
                         </div>
                         <div className="space-y-2">
-                          <Label>Descrição do Evento <span className="text-slate-400 font-normal text-xs ml-1">opcional</span></Label>
-                          <Textarea rows={3} placeholder="Descreva o que será abordado nesta chamada..."
+                          <Label htmlFor="bc-31">Descrição do Evento <span className="text-slate-500 font-normal text-xs ml-1">opcional</span></Label>
+                          <Textarea id="bc-31" rows={3} placeholder="Descreva o que será abordado nesta chamada..."
                             value={editedBlock.config?.eventDescription || ''}
                             onChange={(e) => updateConfig({ eventDescription: e.target.value })} />
                         </div>
                         <div className="space-y-2">
-                          <Label>Janela de entrada <span className="text-slate-400 font-normal text-xs ml-1">minutos após o início</span></Label>
-                          <Input
+                          <Label htmlFor="bc-32">Janela de entrada <span className="text-slate-500 font-normal text-xs ml-1">minutos após o início</span></Label>
+                          <Input id="bc-32"
                             type="number"
                             min={5}
                             max={240}
@@ -939,14 +947,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
               {editedBlock.config?.consolidationType === 'summary' && (
                 <div className="space-y-4">
                   <div className="space-y-2">
-                    <Label>Tipo de Resumo</Label>
-                    <div className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
+                    <Label id="bc-group-5924-1">Tipo de Resumo</Label>
+                    <div role="radiogroup" aria-labelledby="bc-group-5924-1" className="grid grid-cols-2 rounded-lg border border-slate-200 overflow-hidden text-sm font-medium">
                       {(['text', 'file'] as const).map((opt) => {
                         const current = (editedBlock.config?.summaryType || 'text') === opt;
                         return (
-                          <button key={opt} type="button"
+                          <button key={opt} type="button" role="radio" aria-checked={current}
                             onClick={() => updateConfig({ summaryType: opt })}
-                            className={`py-2 text-center transition-colors ${current ? 'bg-teal-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                            className={`py-2 text-center transition-colors ${current ? 'bg-primary text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
                             {opt === 'text' ? 'Texto' : 'Arquivo'}
                           </button>
                         );
@@ -955,23 +963,23 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                   </div>
                   {(editedBlock.config?.summaryType || 'text') === 'text' && (
                     <div className="space-y-2">
-                      <Label>Texto de Encerramento</Label>
-                      <Textarea rows={6} placeholder="Escreva o resumo ou síntese desta aula..."
+                      <Label htmlFor="bc-33">Texto de Encerramento</Label>
+                      <Textarea id="bc-33" rows={6} placeholder="Escreva o resumo ou síntese desta aula..."
                         value={editedBlock.config?.summaryText || ''}
                         onChange={(e) => updateConfig({ summaryText: e.target.value })} />
                     </div>
                   )}
                   {editedBlock.config?.summaryType === 'file' && (
                     <div className="space-y-2">
-                      <Label>Arquivo de Encerramento</Label>
+                      <Label id="bc-summary-file">Arquivo de Encerramento</Label>
                       {editedBlock.config?.summaryFileUrl ? (
                         <div className="border border-green-200 bg-green-50 rounded-lg p-4">
                           <p className="text-sm font-medium text-green-800">Arquivo enviado com sucesso</p>
                           <button type="button" onClick={() => updateConfig({ summaryFileUrl: undefined })} className="text-xs text-red-600 hover:underline mt-2">Remover arquivo</button>
                         </div>
                       ) : (
-                        <button type="button"
-                          className="w-full border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-teal-400 hover:bg-teal-50 transition-colors"
+                        <button type="button" aria-labelledby="bc-summary-file"
+                          className="w-full border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:border-primary hover:bg-primary-soft transition-colors"
                           onClick={async () => {
                             const input = document.createElement('input');
                             input.type = 'file';
@@ -1001,14 +1009,14 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
           {editedBlock.type === 'evaluation' && (
             <div className="space-y-4">
               <div className="space-y-2">
-                <Label>Tipo de Avaliação</Label>
+                <Label htmlFor="bc-34">Tipo de Avaliação</Label>
                 <Select
                   value={editedBlock.config?.evaluationType || 'simple_average'}
                   onValueChange={(value) =>
-                    updateConfig({ evaluationType: value as 'simple_average' | 'weighted_average' | 'sum' | 'custom', selectedBlocks: [], weights: {} })
+                    updateConfig({ evaluationType: value as 'simple_average' | 'weighted_average' | 'sum' | 'custom' })
                   }
                 >
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="bc-34"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="simple_average">Média Simples</SelectItem>
                     <SelectItem value="weighted_average">Média Ponderada</SelectItem>
@@ -1018,67 +1026,70 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
                 </Select>
               </div>
 
-              {(!editedBlock.config?.evaluationType ||
-                editedBlock.config?.evaluationType === 'simple_average' ||
-                editedBlock.config?.evaluationType === 'sum' ||
-                editedBlock.config?.evaluationType === 'weighted_average') && (
-                <div className="space-y-3">
-                  <Label>Blocos Avaliativos</Label>
-                  <div className="border border-slate-200 rounded-lg p-4 space-y-3 max-h-64 overflow-y-auto">
-                    {prevBlocks.length === 0 ? (
-                      <p className="text-sm text-slate-500 text-center py-4">
-                        Nenhum bloco avaliativo anterior encontrado
-                      </p>
-                    ) : (
-                      prevBlocks.map((b) => {
-                        const isSelected = (editedBlock.config?.selectedBlocks || []).includes(b.id);
-                        const weight = editedBlock.config?.weights?.[b.id] || 1;
-                        return (
-                          <div key={b.id} className={`p-3 border rounded ${isSelected ? 'bg-teal-50 border-teal-200' : 'bg-white border-slate-200'}`}>
-                            <div className="flex items-center space-x-3">
-                              <Checkbox
-                                id={`eval-${b.id}`}
-                                checked={isSelected}
-                                onCheckedChange={(checked) => toggleSelectedBlock(b.id, !!checked)}
-                              />
-                              <label htmlFor={`eval-${b.id}`} className="flex-1 text-sm font-medium cursor-pointer">
-                                {b.title}
-                              </label>
-                            </div>
-                            {isSelected && editedBlock.config?.evaluationType === 'weighted_average' && (
-                              <div className="ml-7 mt-2 flex items-center gap-2">
-                                <Label className="text-xs">Peso:</Label>
-                                <Input
-                                  type="number"
-                                  min="0"
-                                  step="0.1"
-                                  value={weight}
-                                  onChange={(e) => updateConfig({ weights: { ...(editedBlock.config?.weights || {}), [b.id]: parseFloat(e.target.value) || 1 } })}
-                                  className="w-20 h-8 text-sm"
-                                />
-                                <span className="text-xs text-slate-500">({(weight * 100 / getTotalWeight()).toFixed(0)}%)</span>
-                              </div>
+              <div className="space-y-3">
+                <Label id="bc-eval-blocks">Blocos Avaliativos</Label>
+                <div role="group" aria-labelledby="bc-eval-blocks" className="border border-slate-200 rounded-lg p-4 space-y-3 max-h-64 overflow-y-auto">
+                  {prevBlocks.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-4">
+                      Nenhum bloco avaliativo anterior encontrado
+                    </p>
+                  ) : (
+                    prevBlocks.map((b) => {
+                      const isSelected = (editedBlock.config?.selectedBlocks || []).includes(b.id);
+                      const weight = editedBlock.config?.weights?.[b.id] ?? 1;
+                      const selectedIds = editedBlock.config?.selectedBlocks || [];
+                      const position = prevBlocks.filter((x) => selectedIds.includes(x.id)).findIndex((x) => x.id === b.id) + 1;
+                      return (
+                        <div key={b.id} className={`p-3 border rounded ${isSelected ? 'bg-primary-soft border-primary-soft-border' : 'bg-white border-slate-200'}`}>
+                          <div className="flex items-center space-x-3">
+                            <Checkbox
+                              id={`eval-${b.id}`}
+                              checked={isSelected}
+                              onCheckedChange={(checked) => toggleSelectedBlock(b.id, !!checked)}
+                            />
+                            <label htmlFor={`eval-${b.id}`} className="flex-1 text-sm font-medium cursor-pointer">
+                              {b.title}
+                            </label>
+                            {isSelected && editedBlock.config?.evaluationType === 'custom' && (
+                              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-xs text-primary">B{position}</span>
                             )}
                           </div>
-                        );
-                      })
-                    )}
-                  </div>
+                          {isSelected && editedBlock.config?.evaluationType === 'weighted_average' && (
+                            <div className="ml-7 mt-2 flex items-center gap-2">
+                              <Label htmlFor={`weight-${b.id}`} className="text-xs">Peso:</Label>
+                              <Input id={`weight-${b.id}`} aria-label={`Peso de ${b.title}`}
+                                type="number"
+                                min="0"
+                                step="0.1"
+                                value={weight}
+                                onChange={(e) => { const n = parseFloat(e.target.value.replace(',', '.')); updateConfig({ weights: { ...(editedBlock.config?.weights || {}), [b.id]: Number.isFinite(n) && n >= 0 ? n : 0 } }); }}
+                                className="w-20 h-8 text-sm"
+                              />
+                              <span className="text-xs text-slate-500">({(weight * 100 / getTotalWeight()).toFixed(0)}%)</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
-              )}
+              </div>
 
               {editedBlock.config?.evaluationType === 'custom' && (
                 <div className="space-y-4">
                   <div className="space-y-2">
-                    <Label>Fórmula Personalizada</Label>
-                    <Textarea
+                    <Label htmlFor="bc-37">Fórmula Personalizada</Label>
+                    <Textarea id="bc-37"
                       rows={4}
                       placeholder="Ex: (B1 + B2) / 2 * 0.7 + B3 * 0.3"
                       value={editedBlock.config?.customFormula || ''}
                       onChange={(e) => updateConfig({ customFormula: e.target.value })}
                       className="font-mono text-sm"
                     />
-                    <p className="text-xs text-slate-500">Use B1, B2, B3... para referenciar os blocos na ordem</p>
+                    <p className="text-xs text-slate-500">
+                      Marque acima os blocos que entram na conta. B1, B2... são as notas em pontos dos blocos marcados, na ordem da aula.
+                      Use + - * / e parênteses; o resultado é comparado com a nota mínima.
+                    </p>
                   </div>
                 </div>
               )}
@@ -1094,11 +1105,11 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
         </div>
 
         <div className="space-y-2 pt-2 border-t border-slate-100">
-          <Label>
+          <Label htmlFor="bc-38">
             Exibir para os Estudantes{' '}
-            <span className="text-slate-400 font-normal text-xs ml-1">opcional</span>
+            <span className="text-slate-500 font-normal text-xs ml-1">opcional</span>
           </Label>
-          <Textarea
+          <Textarea id="bc-38"
             rows={2}
             placeholder="Breve descrição visível na sequência da aula para os estudantes..."
             value={editedBlock.config?.studentDescription || ''}
@@ -1120,5 +1131,21 @@ export function BlockConfigModal({ block, isOpen, onClose, onSave, allBlocks = [
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    {courseId && (
+      <DiscordRequirementDialog
+        open={guidedGateOpen}
+        courseId={courseId}
+        onBeforeConnect={onBeforeDiscordConnect}
+        onReady={() => {
+          setGuidedGateOpen(false);
+          updateConfig({ consolidationType: 'guided_stage' });
+          // o servidor pode ter sido vinculado agora: atualiza o estado do Discord do modal
+          loadDiscordState();
+        }}
+        onClose={() => setGuidedGateOpen(false)}
+      />
+    )}
+    </>
   );
 }

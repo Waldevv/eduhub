@@ -1,114 +1,123 @@
 'use client';
 
-import Link from "next/link";
-import { useParams } from "next/navigation";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Crumbs } from '@/components/layout/Crumbs';
+import { Badge } from '@/components/ui/badge';
+import { Progress } from '@/components/ui/progress';
 import {
   ArrowLeft, FileText, CheckSquare, MessageSquare, Target,
-  Lock, Unlock, Users, Eye, BarChart3, ExternalLink,
-} from "lucide-react";
-
-const mockLesson = {
-  title: 'Introdução às Variáveis em Python',
-  description: 'Aprenda os conceitos fundamentais de variáveis, tipos de dados e como utilizá-los em Python',
-  course: 'Introdução à Programação',
-  publishedDate: '25 de março, 2026',
-  studentsEnrolled: 45,
-  studentsCompleted: 12,
-  blocks: [
-    { id: '1', type: 'content', title: 'Vídeo: O que são Variáveis?', status: 'unlocked', required: true, studentsCompleted: 38, studentsAccessed: 42, dependencies: [] },
-    { id: '2', type: 'activity', title: 'Quiz: Tipos de Dados', status: 'unlocked', required: true, studentsCompleted: 28, studentsAccessed: 35, dependencies: ['1'] },
-    { id: '3', type: 'interaction', title: 'Discussão: Aplicações Práticas', status: 'unlocked', required: false, studentsCompleted: 22, studentsAccessed: 30, discordLink: 'https://discord.com/channels/...', dependencies: ['2'] },
-    { id: '4', type: 'consolidation', title: 'Revisão: Conceitos Principais', status: 'locked', required: true, studentsCompleted: 12, studentsAccessed: 15, dependencies: ['3'] },
-  ],
-};
-
-const blockIcons: Record<string, React.ElementType> = {
-  content: FileText, activity: CheckSquare, interaction: MessageSquare, consolidation: Target,
-};
-
-const blockColors: Record<string, string> = {
-  content: 'bg-blue-50 border-blue-200', activity: 'bg-purple-50 border-purple-200',
-  interaction: 'bg-green-50 border-green-200', consolidation: 'bg-orange-50 border-orange-200',
-};
-
-const blockTextColors: Record<string, string> = {
-  content: 'text-blue-700', activity: 'text-purple-700',
-  interaction: 'text-green-700', consolidation: 'text-orange-700',
-};
-
-const blockLabels: Record<string, string> = {
-  content: 'Conteúdo', activity: 'Atividade', interaction: 'Interação', consolidation: 'Consolidação',
-};
+  Lock, Unlock, Users, BarChart3, ExternalLink, Loader2, Eye,
+} from 'lucide-react';
+import { teacherApi, type UnitProgressData } from '@/lib/api';
+import { blockTypes } from '@/lib/block-types';
+import { lessonLinks } from '@/lib/lesson-flow';
+import { AttendanceDialog } from '@/modules/lessons/components/AttendanceDialog';
+import type { BlockType } from '@/types/lesson';
 
 export default function PublishedLesson() {
   const params = useParams();
   const lessonId = params.lessonId as string;
-  const completionRate = Math.round((mockLesson.studentsCompleted / mockLesson.studentsEnrolled) * 100);
+
+  const [data, setData] = useState<UnitProgressData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [attendanceBlock, setAttendanceBlock] = useState<{ id: string; title: string } | null>(null);
+
+  useEffect(() => {
+    teacherApi.getUnitProgress(lessonId)
+      .then(setData)
+      .catch(() => setError('Não foi possível carregar a aula.'))
+      .finally(() => setLoading(false));
+  }, [lessonId]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" aria-label="Carregando" />
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <p className="text-red-700">{error ?? 'Aula não encontrada.'}</p>
+      </div>
+    );
+  }
+
+  const { unit, course, blocks, summary, discord } = data;
+  const enrolled = summary.total;
+  const completionRate = enrolled > 0 ? Math.round((summary.completed / enrolled) * 100) : 0;
+  const percent = (value: number) => (enrolled > 0 ? (value / enrolled) * 100 : 0);
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto max-w-6xl px-6 py-4">
+          <Crumbs className="mb-3" items={[{ label: 'Cursos', href: '/courses' }, { label: course.title, href: `/courses/${course.id}` }, { label: unit.title }]} />
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-4">
-              <Link href="/">
-                <Button variant="ghost" size="sm"><ArrowLeft className="w-4 h-4 mr-2" />Dashboard</Button>
-              </Link>
+              <Button variant="ghost" size="sm" asChild>
+                <Link href={`/courses/${course.id}`}><ArrowLeft className="mr-2 h-4 w-4" />Voltar ao Curso</Link>
+              </Button>
               <div>
                 <div className="flex items-center gap-3">
-                  <h1 className="text-2xl font-semibold text-slate-900">{mockLesson.title}</h1>
-                  <Badge className="bg-green-100 text-green-700 border-green-200">Publicada</Badge>
+                  <h1 className="text-2xl font-semibold text-slate-900">{unit.title}</h1>
+                  {unit.is_published
+                    ? <Badge className="border-green-200 bg-green-100 text-green-700">Publicada</Badge>
+                    : <Badge variant="outline" className="border-slate-200 bg-slate-100 text-slate-700">Rascunho</Badge>}
                 </div>
-                <p className="text-sm text-slate-600 mt-1">
-                  {mockLesson.course} • Publicada em {mockLesson.publishedDate}
-                </p>
+                <p className="mt-1 text-sm text-slate-600">{course.title}</p>
               </div>
             </div>
-            <div className="flex gap-2">
-              <Link href={`/lessons/${lessonId}/monitoring`}>
-                <Button variant="outline"><BarChart3 className="w-4 h-4 mr-2" />Monitoramento</Button>
-              </Link>
-              <Button variant="outline"><Eye className="w-4 h-4 mr-2" />Visualizar como Estudante</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" asChild>
+                <Link href={`/student/courses/${course.id}/lessons/${lessonId}?preview=1`}><Eye className="mr-2 h-4 w-4" />Visualizar como Estudante</Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link href={`/lessons/${lessonId}/monitoring`}><BarChart3 className="mr-2 h-4 w-4" />Monitoramento</Link>
+              </Button>
             </div>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-6 py-8">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+      <main className="mx-auto max-w-6xl px-6 py-8">
+        <div className="mb-8 grid grid-cols-1 gap-6 md:grid-cols-4">
           <Card>
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
-                <div><p className="text-sm text-slate-600">Estudantes Matriculados</p><p className="text-3xl font-semibold text-slate-900 mt-1">{mockLesson.studentsEnrolled}</p></div>
-                <Users className="w-8 h-8 text-slate-400" />
+                <div><p className="text-sm text-slate-600">Estudantes Matriculados</p><p className="mt-1 text-3xl font-semibold text-slate-900">{enrolled}</p></div>
+                <Users className="h-8 w-8 text-slate-500" aria-hidden="true" />
               </div>
             </CardContent>
           </Card>
           <Card>
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
-                <div><p className="text-sm text-slate-600">Concluíram</p><p className="text-3xl font-semibold text-slate-900 mt-1">{mockLesson.studentsCompleted}</p></div>
-                <CheckSquare className="w-8 h-8 text-green-500" />
+                <div><p className="text-sm text-slate-600">Concluíram</p><p className="mt-1 text-3xl font-semibold text-slate-900">{summary.completed}</p></div>
+                <CheckSquare className="h-8 w-8 text-success" aria-hidden="true" />
               </div>
             </CardContent>
           </Card>
           <Card>
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
-                <div><p className="text-sm text-slate-600">Taxa de Conclusão</p><p className="text-3xl font-semibold text-slate-900 mt-1">{completionRate}%</p></div>
-                <Target className="w-8 h-8 text-indigo-500" />
+                <div><p className="text-sm text-slate-600">Taxa de Conclusão</p><p className="mt-1 text-3xl font-semibold text-slate-900">{completionRate}%</p></div>
+                <Target className="h-8 w-8 text-primary" aria-hidden="true" />
               </div>
             </CardContent>
           </Card>
           <Card>
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
-                <div><p className="text-sm text-slate-600">Blocos Ativos</p><p className="text-3xl font-semibold text-slate-900 mt-1">{mockLesson.blocks.length}</p></div>
-                <FileText className="w-8 h-8 text-blue-500" />
+                <div><p className="text-sm text-slate-600">Blocos Ativos</p><p className="mt-1 text-3xl font-semibold text-slate-900">{blocks.length}</p></div>
+                <FileText className="h-8 w-8 text-blue-600" aria-hidden="true" />
               </div>
             </CardContent>
           </Card>
@@ -120,102 +129,123 @@ export default function PublishedLesson() {
             <p className="text-sm text-slate-600">Como os estudantes visualizam e acessam os blocos da aula</p>
           </CardHeader>
           <CardContent>
-            <div className="space-y-4">
-              {mockLesson.blocks.map((block, index) => {
-                const Icon = blockIcons[block.type];
-                const bgColor = blockColors[block.type];
-                const textColor = blockTextColors[block.type];
-                const label = blockLabels[block.type];
-                const isLocked = block.status === 'locked';
+            {blocks.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-600">Esta aula ainda não tem blocos ativos.</p>
+            ) : (
+              <div className="space-y-4">
+                {blocks.map((block, index) => {
+                  const meta = blockTypes[block.block_type as BlockType] ?? blockTypes.content;
+                  const Icon = meta.icon;
+                  const gated = block.requires.length > 0;
 
-                return (
-                  <div key={block.id} className={`border-2 rounded-lg p-5 ${bgColor} ${isLocked ? 'opacity-60' : ''}`}>
-                    <div className="flex items-start gap-4">
-                      <div className="flex flex-col items-center gap-2">
-                        <div className={`w-12 h-12 bg-white rounded-lg flex items-center justify-center ${isLocked ? 'opacity-50' : ''}`}>
-                          {isLocked ? <Lock className="w-6 h-6 text-slate-400" /> : <Icon className={`w-6 h-6 ${textColor}`} />}
+                  return (
+                    <div key={block.id} className={`rounded-lg border-2 p-5 ${meta.card}`}>
+                      <div className="flex items-start gap-4">
+                        <div className="flex flex-col items-center gap-2">
+                          <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-white">
+                            <Icon className={`h-6 w-6 ${meta.text}`} aria-hidden="true" />
+                          </div>
+                          <span className="text-xs font-medium text-slate-600">#{index + 1}</span>
                         </div>
-                        <span className="text-xs font-medium text-slate-600">#{index + 1}</span>
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-start justify-between mb-3">
-                          <div>
-                            <div className="flex items-center gap-2 mb-2">
-                              <Badge variant="outline" className="bg-white">{label}</Badge>
-                              {block.required && <Badge variant="outline" className="bg-white text-red-700 border-red-200">Obrigatório</Badge>}
-                              {isLocked ? (
-                                <Badge variant="outline" className="bg-white"><Lock className="w-3 h-3 mr-1" />Bloqueado</Badge>
+                        <div className="flex-1">
+                          <div className="mb-3">
+                            <div className="mb-2 flex flex-wrap items-center gap-2">
+                              <Badge variant="outline" className="bg-white">{meta.label}</Badge>
+                              {block.is_required && <Badge variant="outline" className="border-red-200 bg-white text-red-700">Obrigatório</Badge>}
+                              {gated ? (
+                                <Badge variant="outline" className="bg-white"><Lock className="mr-1 h-3 w-3" aria-hidden="true" />Depende de blocos anteriores</Badge>
                               ) : (
-                                <Badge variant="outline" className="bg-white text-green-700 border-green-200"><Unlock className="w-3 h-3 mr-1" />Liberado</Badge>
+                                <Badge variant="outline" className="border-green-200 bg-white text-green-700"><Unlock className="mr-1 h-3 w-3" aria-hidden="true" />Liberado desde o início</Badge>
                               )}
                             </div>
-                            <h4 className="font-medium text-slate-900 text-lg">{block.title}</h4>
+                            <h4 className="text-lg font-medium text-slate-900">{block.title}</h4>
                           </div>
+
+                          <div className="mb-4 grid grid-cols-2 gap-4">
+                            <div>
+                              <p className="mb-1 text-sm text-slate-600">Acessaram: {block.students_accessed}/{enrolled}</p>
+                              <Progress value={percent(block.students_accessed)} className="h-2" />
+                            </div>
+                            <div>
+                              <p className="mb-1 text-sm text-slate-600">Completaram: {block.students_completed}/{enrolled}</p>
+                              <Progress value={percent(block.students_completed)} className="h-2" />
+                            </div>
+                          </div>
+
+                          {block.discord_url && (
+                            <a href={block.discord_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm font-medium text-green-800 hover:text-green-900">
+                              <MessageSquare className="h-4 w-4" aria-hidden="true" />Abrir no Discord<ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          )}
+
+                          {block.has_attendance && (
+                            <div className="mt-2">
+                              <Button variant="outline" size="sm" onClick={() => setAttendanceBlock({ id: block.id, title: block.title })}>
+                                <Users className="mr-2 h-4 w-4" aria-hidden="true" />Ver presença
+                              </Button>
+                            </div>
+                          )}
+
+                          {gated && (
+                            <p className="mt-2 text-sm text-slate-600">
+                              Liberado depois de concluir: {block.requires.join(', ')}
+                            </p>
+                          )}
                         </div>
-
-                        <div className="grid grid-cols-2 gap-4 mb-4">
-                          <div>
-                            <p className="text-sm text-slate-600 mb-1">Acessaram: {block.studentsAccessed}/{mockLesson.studentsEnrolled}</p>
-                            <Progress value={(block.studentsAccessed / mockLesson.studentsEnrolled) * 100} className="h-2" />
-                          </div>
-                          <div>
-                            <p className="text-sm text-slate-600 mb-1">Completaram: {block.studentsCompleted}/{mockLesson.studentsEnrolled}</p>
-                            <Progress value={(block.studentsCompleted / mockLesson.studentsEnrolled) * 100} className="h-2" />
-                          </div>
-                        </div>
-
-                        {'discordLink' in block && block.type === 'interaction' && !isLocked && (
-                          <a href={(block as any).discordLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 text-sm text-green-700 hover:text-green-800 font-medium">
-                            <MessageSquare className="w-4 h-4" />Abrir no Discord<ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-
-                        {block.dependencies && block.dependencies.length > 0 && (
-                          <p className="text-sm text-slate-600 mt-2">
-                            {isLocked ? '🔒 Requer' : '✓ Liberado após'}:{' '}
-                            {block.dependencies.map((depId) => mockLesson.blocks.find((b) => b.id === depId)?.title).join(', ')}
-                          </p>
-                        )}
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <Card className="hover:shadow-lg transition-shadow cursor-pointer">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+          <Card>
             <CardContent className="pt-6">
-              <BarChart3 className="w-8 h-8 text-indigo-600 mb-3" />
-              <h3 className="font-medium text-slate-900 mb-2">Monitoramento Detalhado</h3>
-              <p className="text-sm text-slate-600 mb-4">Acompanhe o progresso individual de cada estudante</p>
-              <Link href={`/lessons/${lessonId}/monitoring`}>
-                <Button variant="outline" size="sm" className="w-full">Ver Detalhes</Button>
-              </Link>
+              <BarChart3 className="mb-3 h-8 w-8 text-primary" aria-hidden="true" />
+              <h3 className="mb-2 font-medium text-slate-900">Monitoramento Detalhado</h3>
+              <p className="mb-4 text-sm text-slate-600">Acompanhe o progresso individual de cada estudante</p>
+              <Button variant="outline" size="sm" className="w-full" asChild>
+                <Link href={`/lessons/${lessonId}/monitoring`}>Ver Detalhes</Link>
+              </Button>
             </CardContent>
           </Card>
-          <Card className="hover:shadow-lg transition-shadow cursor-pointer">
+          <Card>
             <CardContent className="pt-6">
-              <MessageSquare className="w-8 h-8 text-green-600 mb-3" />
-              <h3 className="font-medium text-slate-900 mb-2">Discussões no Discord</h3>
-              <p className="text-sm text-slate-600 mb-4">Acesse as conversas e interações dos estudantes</p>
-              <Button variant="outline" size="sm" className="w-full">Abrir Discord</Button>
+              <MessageSquare className="mb-3 h-8 w-8 text-green-700" aria-hidden="true" />
+              <h3 className="mb-2 font-medium text-slate-900">Discussões no Discord</h3>
+              <p className="mb-4 text-sm text-slate-600">
+                {discord ? 'Acesse as conversas e interações dos estudantes' : 'Nenhum servidor Discord vinculado a este curso'}
+              </p>
+              {discord ? (
+                <Button variant="outline" size="sm" className="w-full" asChild>
+                  <a href={discord.server_url} target="_blank" rel="noopener noreferrer">Abrir Discord<ExternalLink /></a>
+                </Button>
+              ) : (
+                <Button variant="outline" size="sm" className="w-full" asChild>
+                  <Link href={`/courses/${course.id}`}>Vincular servidor</Link>
+                </Button>
+              )}
             </CardContent>
           </Card>
-          <Card className="hover:shadow-lg transition-shadow cursor-pointer">
+          <Card>
             <CardContent className="pt-6">
-              <Target className="w-8 h-8 text-orange-600 mb-3" />
-              <h3 className="font-medium text-slate-900 mb-2">Editar Aula</h3>
-              <p className="text-sm text-slate-600 mb-4">Modificar blocos, regras ou conteúdo da aula</p>
-              <Link href={`/lessons/${lessonId}/configure`}>
-                <Button variant="outline" size="sm" className="w-full">Editar</Button>
-              </Link>
+              <Target className="mb-3 h-8 w-8 text-orange-700" aria-hidden="true" />
+              <h3 className="mb-2 font-medium text-slate-900">Editar Aula</h3>
+              <p className="mb-4 text-sm text-slate-600">Modificar blocos, regras ou conteúdo da aula</p>
+              <Button variant="outline" size="sm" className="w-full" asChild>
+                <Link href={lessonLinks.info(lessonId)}>Editar</Link>
+              </Button>
             </CardContent>
           </Card>
         </div>
       </main>
+
+      {attendanceBlock && (
+        <AttendanceDialog blockId={attendanceBlock.id} title={attendanceBlock.title} open onClose={() => setAttendanceBlock(null)} />
+      )}
     </div>
   );
 }

@@ -17,9 +17,18 @@ import {
   Linkedin,
 } from 'lucide-react';
 
-const DISCORD_AUTH_URL = `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'}/api/auth/discord`;
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
+const DISCORD_AUTH_URL = `${API_URL}/api/auth/discord`;
+const GOOGLE_AUTH_URL = `${API_URL}/api/auth/google`;
 
-function LoginModal({ onClose }: { onClose: () => void }) {
+const LOGIN_ERRORS: Record<string, string> = {
+  email_not_verified: 'O e-mail da sua conta Google não está verificado. Verifique-o no Google e tente novamente.',
+  account_conflict: 'Este e-mail já está vinculado a outra conta Google. Entre com a conta original.',
+  no_code: 'O login foi cancelado. Tente novamente.',
+  oauth_failed: 'Não foi possível concluir o login. Tente novamente.',
+};
+
+function LoginModal({ onClose, error }: { onClose: () => void; error?: string | null }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
@@ -52,9 +61,27 @@ function LoginModal({ onClose }: { onClose: () => void }) {
           </h2>
 
           <p className="mt-1 text-sm text-slate-500">
-            Use sua conta Discord para acessar
+            Entre com sua conta Google ou Discord
           </p>
         </div>
+
+        {error && (
+          <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            {LOGIN_ERRORS[error] ?? LOGIN_ERRORS.oauth_failed}
+          </p>
+        )}
+
+        <a href={GOOGLE_AUTH_URL} className="mb-3 block">
+          <button className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white px-6 py-3.5 font-semibold text-slate-700 transition-colors hover:bg-slate-50">
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z" />
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.16-4.05 1.16-3.13 0-5.78-2.11-6.73-4.96H1.27v3.09A12 12 0 0 0 12 24z" />
+              <path fill="#FBBC05" d="M5.27 14.29A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.37-2.29V6.62H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.38l4-3.09z" />
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.62l4 3.09C6.22 6.86 8.87 4.75 12 4.75z" />
+            </svg>
+            Continuar com Google
+          </button>
+        </a>
 
         <a href={DISCORD_AUTH_URL} className="block">
           <button className="flex w-full items-center justify-center gap-3 rounded-xl bg-[#5865F2] px-6 py-3.5 font-semibold text-white transition-colors hover:bg-[#4752C4]">
@@ -65,7 +92,7 @@ function LoginModal({ onClose }: { onClose: () => void }) {
           </button>
         </a>
 
-        <p className="mt-4 text-center text-xs text-slate-400">
+        <p className="mt-4 text-center text-xs text-slate-500">
           Ao entrar, você concorda com nossos termos de uso.
         </p>
       </div>
@@ -76,6 +103,24 @@ function LoginModal({ onClose }: { onClose: () => void }) {
 export default function LandingPage() {
   const router = useRouter();
   const [loginOpen, setLoginOpen] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const err = url.searchParams.get('login_error');
+    // quem chegou por um link interno sem estar logado (ex.: aviso do Discord) já vê a janela de entrada
+    if (url.searchParams.get('login') === '1') {
+      setLoginOpen(true);
+      url.searchParams.delete('login');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+    if (err) {
+      setLoginError(err);
+      setLoginOpen(true);
+      url.searchParams.delete('login_error');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem('auth_token');
@@ -97,7 +142,7 @@ export default function LandingPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-white">
-      {loginOpen && <LoginModal onClose={() => setLoginOpen(false)} />}
+      {loginOpen && <LoginModal error={loginError} onClose={() => { setLoginOpen(false); setLoginError(null); }} />}
 
       <header className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between border-b border-violet-100 px-6">
         <Link href="/" className="flex-shrink-0">
@@ -140,8 +185,8 @@ export default function LandingPage() {
             </h1>
 
             <p className="max-w-md text-lg leading-relaxed text-slate-500">
-              Crie aulas com fluxo pedagógico configurável, integre ao Discord e
-              acompanhe o progresso dos seus estudantes em tempo real.
+              Crie aulas com fluxo pedagógico configurável, use o Discord quando
+              quiser interação e acompanhe o progresso dos seus estudantes em tempo real.
             </p>
 
             <div className="flex">

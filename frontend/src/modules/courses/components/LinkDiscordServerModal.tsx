@@ -6,6 +6,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { discordApi } from '@/lib/api';
+import { startDiscordLink } from '@/lib/discord-link';
 import { Check, ExternalLink, ServerCrash, Bot, Loader2, AlertCircle } from 'lucide-react';
 
 interface Guild {
@@ -29,6 +30,7 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
   const [guilds, setGuilds] = useState<Guild[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [selected, setSelected] = useState<Guild | null>(
     preselectedGuild ? { ...preselectedGuild, owner: false } : null
   );
@@ -43,9 +45,11 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
     discordApi.getUserGuilds()
       .then(setGuilds)
       .catch((e: Error) => {
+        const tokenIssue = e.message.includes('token') || e.message.includes('login');
+        setNeedsReconnect(tokenIssue);
         setLoadError(
-          e.message.includes('token') || e.message.includes('login')
-            ? 'Sessão Discord expirada. Saia e entre novamente para atualizar.'
+          tokenIssue
+            ? 'Sua conexão com o Discord não foi feita ou expirou. Conecte novamente para listar seus servidores.'
             : 'Não foi possível carregar seus servidores.',
         );
       })
@@ -124,16 +128,16 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
 
         <div className="flex items-center gap-2 mb-4">
           <div className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full
-            ${step === 1 ? 'bg-teal-100 text-teal-700' : 'bg-slate-100 text-slate-500'}`}>
+            ${step === 1 ? 'bg-primary-soft text-primary' : 'bg-slate-100 text-slate-500'}`}>
             <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold
-              ${step === 1 ? 'bg-teal-600 text-white' : 'bg-slate-400 text-white'}`}>1</span>
+              ${step === 1 ? 'bg-primary text-white' : 'bg-slate-400 text-white'}`}>1</span>
             Selecionar servidor
           </div>
           <div className="flex-1 h-px bg-slate-200" />
           <div className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full
-            ${step === 2 ? 'bg-teal-100 text-teal-700' : 'bg-slate-100 text-slate-500'}`}>
+            ${step === 2 ? 'bg-primary-soft text-primary' : 'bg-slate-100 text-slate-500'}`}>
             <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold
-              ${step === 2 ? 'bg-teal-600 text-white' : 'bg-slate-400 text-white'}`}>2</span>
+              ${step === 2 ? 'bg-primary text-white' : 'bg-slate-400 text-white'}`}>2</span>
             Adicionar bot
           </div>
         </div>
@@ -145,7 +149,7 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
             </p>
 
             {loading && (
-              <div className="flex items-center justify-center py-8 gap-2 text-slate-400 text-sm">
+              <div className="flex items-center justify-center py-8 gap-2 text-slate-500 text-sm">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Carregando servidores...
               </div>
@@ -154,7 +158,14 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
             {!loading && loadError && (
               <div className="flex items-start gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3 mb-2">
                 <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                {loadError}
+                <div className="flex-1">
+                  {loadError}
+                  {needsReconnect && (
+                    <Button size="sm" className="mt-2 block" onClick={() => startDiscordLink().catch(() => {})}>
+                      Conectar Discord
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -173,23 +184,23 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
                     onClick={() => setSelected(guild)}
                     className={`w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-colors
                       ${selected?.id === guild.id
-                        ? 'border-teal-500 bg-teal-50'
+                        ? 'border-primary bg-primary-soft'
                         : 'border-slate-200 hover:bg-slate-50'}`}
                   >
                     {guild.icon ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={guild.icon} alt={guild.name} className="w-9 h-9 rounded-full flex-shrink-0" />
                     ) : (
-                      <div className="w-9 h-9 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-sm flex-shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-primary-soft flex items-center justify-center text-primary font-bold text-sm flex-shrink-0">
                         {guild.name[0]}
                       </div>
                     )}
                     <span className="flex-1 text-sm font-medium text-slate-800 truncate">{guild.name}</span>
                     {guild.owner && (
-                      <span className="text-xs text-slate-400 flex-shrink-0">Dono</span>
+                      <span className="text-xs text-slate-500 flex-shrink-0">Dono</span>
                     )}
                     {selected?.id === guild.id && (
-                      <Check className="w-4 h-4 text-teal-600 flex-shrink-0" />
+                      <Check className="w-4 h-4 text-primary flex-shrink-0" />
                     )}
                   </button>
                 ))}
@@ -201,7 +212,7 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
               <Button
                 onClick={() => setStep(2)}
                 disabled={!selected}
-                className="bg-teal-700 hover:bg-teal-800"
+                className="bg-primary hover:bg-primary-hover"
               >
                 Próximo
               </Button>
@@ -216,7 +227,7 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={selected.icon} alt={selected.name} className="w-9 h-9 rounded-full" />
               ) : (
-                <div className="w-9 h-9 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-sm">
+                <div className="w-9 h-9 rounded-full bg-primary-soft flex items-center justify-center text-primary font-bold text-sm">
                   {selected.name[0]}
                 </div>
               )}
@@ -227,16 +238,16 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
             </div>
 
             <div className={`rounded-xl border p-4 mb-4 transition-colors
-              ${botDetected ? 'border-green-200 bg-green-50' : 'border-indigo-100 bg-indigo-50'}`}>
+              ${botDetected ? 'border-green-200 bg-green-50' : 'border-primary-soft-border bg-primary-soft'}`}>
               <div className="flex items-start gap-3">
-                <Bot className={`w-5 h-5 flex-shrink-0 mt-0.5 ${botDetected ? 'text-green-600' : 'text-indigo-600'}`} />
+                <Bot className={`w-5 h-5 flex-shrink-0 mt-0.5 ${botDetected ? 'text-green-600' : 'text-primary'}`} />
                 <div className="flex-1">
-                  <p className={`text-sm font-semibold mb-1 ${botDetected ? 'text-green-900' : 'text-indigo-900'}`}>
+                  <p className={`text-sm font-semibold mb-1 ${botDetected ? 'text-green-900' : 'text-primary-soft-foreground'}`}>
                     {botDetected ? 'Bot detectado no servidor!' : 'Adicione o bot EduHub ao servidor'}
                   </p>
 
                   {!botDetected && (
-                    <p className="text-xs text-indigo-700 mb-3">
+                    <p className="text-xs text-primary mb-3">
                       O bot é necessário para publicar atividades, criar canais e monitorar respostas dos estudantes. Clique no botão abaixo e confirme no Discord.
                     </p>
                   )}
@@ -250,14 +261,14 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
                     <div className="flex items-center gap-3 flex-wrap">
                       <Button
                         size="sm"
-                        className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                        className="bg-primary hover:bg-primary-hover text-white"
                         onClick={handleOpenInvite}
                       >
                         <ExternalLink className="w-3.5 h-3.5 mr-2" />
                         {inviteOpened ? 'Abrir convite novamente' : 'Adicionar Bot ao Servidor'}
                       </Button>
                       {checking && (
-                        <span className="flex items-center gap-1.5 text-xs text-indigo-600">
+                        <span className="flex items-center gap-1.5 text-xs text-primary">
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           Aguardando confirmação...
                         </span>
@@ -281,7 +292,7 @@ export function LinkDiscordServerModal({ courseId, onLinked, onClose, preselecte
               <Button
                 onClick={handleConfirm}
                 disabled={!botDetected || saving}
-                className="bg-teal-700 hover:bg-teal-800"
+                className="bg-primary hover:bg-primary-hover"
               >
                 {saving ? 'Vinculando...' : 'Concluir'}
               </Button>

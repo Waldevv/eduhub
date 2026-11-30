@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Check, Search, ChevronDown, ChevronUp } from "lucide-react";
 import { quizzesApi, type Quiz } from "@/lib/api";
 
+import { formatNumber } from '@/lib/format-number';
 interface ImportQuestionsModalProps {
   open: boolean;
   currentQuizId: string;
@@ -78,17 +79,17 @@ export function ImportQuestionsModal({ open, currentQuizId, onClose, onImport }:
       <button
         key={q.id}
         onClick={() => toggleQuestion(q.id)}
-        className={`w-full text-left p-3 rounded-lg border-2 transition-all ${isSelected ? 'border-teal-500 bg-teal-50' : 'border-slate-200 bg-white hover:border-slate-300'}`}
+        className={`w-full text-left p-3 rounded-lg border-2 transition-all ${isSelected ? 'border-primary bg-primary-soft' : 'border-slate-200 bg-white hover:border-slate-300'}`}
       >
         <div className="flex items-start gap-3">
-          <div className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center mt-0.5 transition-colors ${isSelected ? 'bg-teal-600 border-teal-600' : 'border-slate-300'}`}>
+          <div className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center mt-0.5 transition-colors ${isSelected ? 'bg-primary border-primary' : 'border-slate-300'}`}>
             {isSelected && <Check className="w-3 h-3 text-white" />}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-sm text-slate-800">{q.statement}</p>
             <div className="flex items-center gap-2 mt-1">
-              <Badge variant="outline" className="text-xs">{q.score} pt{Number(q.score) !== 1 ? 's' : ''}</Badge>
-              <span className="text-xs text-slate-400">{q.options?.length ?? 0} alternativas</span>
+              <Badge variant="outline" className="text-xs">{formatNumber(q.score)} pt{Number(q.score) !== 1 ? 's' : ''}</Badge>
+              <span className="text-xs text-slate-500">{q.options?.length ?? 0} alternativas</span>
             </div>
           </div>
         </div>
@@ -105,8 +106,8 @@ export function ImportQuestionsModal({ open, currentQuizId, onClose, onImport }:
         </DialogHeader>
 
         <div className="relative mb-3">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+          <Input aria-label="Buscar questões"
             placeholder="Buscar questões..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -162,7 +163,7 @@ export function ImportQuestionsModal({ open, currentQuizId, onClose, onImport }:
             <Button
               disabled={selected.size === 0 || importing}
               onClick={handleImport}
-              className="bg-teal-700 hover:bg-teal-800"
+              className="bg-primary hover:bg-primary-hover"
             >
               {importing ? 'Importando...' : `Importar ${selected.size > 0 ? `(${selected.size})` : ''}`}
             </Button>

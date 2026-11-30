@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Crumbs } from '@/components/layout/Crumbs';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Input } from '@/components/ui/input';
@@ -17,10 +18,16 @@ import {
 } from '@/components/ui/select';
 import {
   ArrowLeft, Search, AlertCircle, CheckCircle, Clock,
-  TrendingUp, TrendingDown, Filter, Loader2,
+  TrendingUp, TrendingDown, Filter, Loader2, UserMinus, Undo2,
 } from 'lucide-react';
-import { teacherApi, CourseStudentsProgress } from '@/lib/api';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { teacherApi, coursesApi, CourseStudentsProgress } from '@/lib/api';
 
+import { notify, errorMessage } from '@/lib/notify';
+import { ModalIllustration } from '@/components/feedback/ModalIllustration';
 const statusConfig: Record<string, { label: string; color: string; icon: React.ElementType }> = {
   completed:   { label: 'Concluído',    color: 'bg-green-100 text-green-700 border-green-200',    icon: CheckCircle },
   in_progress: { label: 'Em Progresso', color: 'bg-blue-100 text-blue-700 border-blue-200',      icon: Clock },
@@ -48,12 +55,34 @@ export default function CourseStudentsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
 
+  const [removed, setRemoved] = useState<{ id: string; name: string; email: string }[]>([]);
+  const [toRemove, setToRemove] = useState<{ id: string; name: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => Promise.all([
+    teacherApi.getCourseStudentsProgress(courseId).then(setData),
+    coursesApi.listRemovedStudents(courseId).then(setRemoved),
+  ]), [courseId]);
+
   useEffect(() => {
-    teacherApi.getCourseStudentsProgress(courseId)
-      .then(setData)
+    load()
       .catch(() => setError('Não foi possível carregar os dados dos alunos.'))
       .finally(() => setLoading(false));
-  }, [courseId]);
+  }, [load]);
+
+  async function changeEnrollment(action: () => Promise<unknown>, doneTitle: string, doneText: string, failTitle: string) {
+    setBusy(true);
+    try {
+      await action();
+      await load();
+      notify.success(doneTitle, doneText);
+    } catch (err) {
+      notify.error(failTitle, errorMessage(err, 'Tente novamente.'));
+    } finally {
+      setBusy(false);
+      setToRemove(null);
+    }
+  }
 
   if (loading) return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -72,7 +101,7 @@ export default function CourseStudentsPage() {
   const filtered = students.filter(s => {
     const matchName = s.name.toLowerCase().includes(searchTerm.toLowerCase())
       || s.email.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchStatus = filterStatus === 'all' || s.overall_status === filterStatus;
+    const matchStatus = filterStatus === 'all' || (filterStatus === 'at_risk' ? s.risk.is_at_risk : s.overall_status === filterStatus);
     return matchName && matchStatus;
   });
 
@@ -80,7 +109,7 @@ export default function CourseStudentsPage() {
     total:      students.length,
     completed:  students.filter(s => s.overall_status === 'completed').length,
     inProgress: students.filter(s => s.overall_status === 'in_progress').length,
-    atRisk:     students.filter(s => s.overall_status === 'at_risk' || s.overall_status === 'not_started').length,
+    atRisk:     students.filter(s => s.risk.is_at_risk).length,
     avgProgress: students.length > 0
       ? Math.round(students.reduce((acc, s) => acc + s.overall_progress, 0) / students.length)
       : 0,
@@ -89,6 +118,9 @@ export default function CourseStudentsPage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-6 pt-4">
+          <Crumbs items={[{ label: 'Cursos', href: '/courses' }, { label: course.title, href: `/courses/${courseId}` }, { label: 'Alunos' }]} />
+        </div>
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center gap-4">
           <Link href={`/courses/${courseId}`}>
             <Button variant="ghost" size="sm">
@@ -137,7 +169,7 @@ export default function CourseStudentsPage() {
           <Card>
             <CardContent className="pt-6">
               <p className="text-sm text-slate-600">Progresso Médio</p>
-              <p className="text-3xl font-semibold text-indigo-600 mt-1">{stats.avgProgress}%</p>
+              <p className="text-3xl font-semibold text-primary mt-1">{stats.avgProgress}%</p>
             </CardContent>
           </Card>
         </div>
@@ -146,8 +178,8 @@ export default function CourseStudentsPage() {
           <CardContent className="pt-6">
             <div className="flex flex-col md:flex-row gap-4">
               <div className="flex-1 relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <Input
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+                <Input aria-label="Buscar estudantes"
                   placeholder="Buscar por nome ou e-mail..."
                   value={searchTerm}
                   onChange={e => setSearchTerm(e.target.value)}
@@ -155,7 +187,7 @@ export default function CourseStudentsPage() {
                 />
               </div>
               <Select value={filterStatus} onValueChange={setFilterStatus}>
-                <SelectTrigger className="w-full md:w-[200px]">
+                <SelectTrigger aria-label="Filtrar por status" className="w-full md:w-[200px]">
                   <Filter className="w-4 h-4 mr-2" />
                   <SelectValue placeholder="Filtrar por status" />
                 </SelectTrigger>
@@ -192,7 +224,7 @@ export default function CourseStudentsPage() {
                         <div className="flex flex-col items-center gap-0.5">
                           <Link
                             href={`/lessons/${unit.id}/monitoring`}
-                            className="text-teal-700 font-semibold hover:underline text-xs"
+                            className="text-primary font-semibold hover:underline text-xs"
                           >
                             Aula {idx + 1}
                           </Link>
@@ -203,6 +235,7 @@ export default function CourseStudentsPage() {
                       </TableHead>
                     ))}
                     <TableHead className="min-w-[110px]">Último Acesso</TableHead>
+                    <TableHead className="min-w-[110px]"><span className="sr-only">Ações</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -214,7 +247,7 @@ export default function CourseStudentsPage() {
                         <TableCell className="sticky left-0 bg-white z-10">
                           <div className="flex items-center gap-2">
                             <Avatar className="w-8 h-8">
-                              <AvatarFallback className="bg-indigo-100 text-indigo-700 text-xs">
+                              <AvatarFallback className="bg-primary-soft text-primary text-xs">
                                 {student.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
                               </AvatarFallback>
                             </Avatar>
@@ -263,7 +296,7 @@ export default function CourseStudentsPage() {
                                   {uInfo.label}
                                 </Badge>
                                 {us.countable_blocks > 0 && (
-                                  <span className="text-xs text-slate-400 tabular-nums">
+                                  <span className="text-xs text-slate-500 tabular-nums">
                                     {us.completed_blocks}/{us.countable_blocks} blocos
                                   </span>
                                 )}
@@ -277,12 +310,18 @@ export default function CourseStudentsPage() {
                             {formatRelativeDate(student.last_access)}
                           </span>
                         </TableCell>
+
+                        <TableCell>
+                          <Button variant="ghost" size="sm" onClick={() => setToRemove({ id: student.id, name: student.name })}>
+                            <UserMinus className="mr-1 h-4 w-4" aria-hidden="true" />Remover
+                          </Button>
+                        </TableCell>
                       </TableRow>
                     );
                   })}
                   {filtered.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={units.length + 4} className="text-center py-10 text-slate-500">
+                      <TableCell colSpan={units.length + 5} className="text-center py-10 text-slate-500">
                         Nenhum estudante encontrado.
                       </TableCell>
                     </TableRow>
@@ -292,6 +331,48 @@ export default function CourseStudentsPage() {
             </div>
           </CardContent>
         </Card>
+
+        {removed.length > 0 && (
+          <Card className="mt-8">
+            <CardHeader>
+              <CardTitle>Estudantes removidos ({removed.length})</CardTitle>
+              <p className="text-sm text-slate-600">Eles não acessam o curso nem entram de novo pelo convite. O progresso fica guardado.</p>
+            </CardHeader>
+            <CardContent>
+              <ul className="divide-y divide-slate-200">
+                {removed.map((student) => (
+                  <li key={student.id} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-900">{student.name}</p>
+                      <p className="truncate text-xs text-slate-600">{student.email}</p>
+                    </div>
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => changeEnrollment(() => coursesApi.restoreStudent(courseId, student.id), 'Estudante restaurado', `${student.name} voltou ao curso.`, 'Não foi possível restaurar o estudante')}>
+                      <Undo2 className="mr-1 h-4 w-4" aria-hidden="true" />Restaurar
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        )}
+
+        <AlertDialog open={!!toRemove} onOpenChange={(open) => { if (!open) setToRemove(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Remover {toRemove?.name} do curso?</AlertDialogTitle>
+              <ModalIllustration name="removerAluno" />
+              <AlertDialogDescription>
+                O estudante perde o acesso ao curso e não entra de novo pelo convite. O progresso fica guardado e você pode restaurar depois.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={busy}>Cancelar</AlertDialogCancel>
+              <AlertDialogAction disabled={busy} onClick={(e) => { e.preventDefault(); if (toRemove) changeEnrollment(() => coursesApi.removeStudent(courseId, toRemove.id), 'Estudante removido', `${toRemove.name} não tem mais acesso ao curso.`, 'Não foi possível remover o estudante'); }}>
+                Remover
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-8">
           <Card className="border-orange-200 bg-orange-50">
@@ -303,8 +384,16 @@ export default function CourseStudentsPage() {
             <CardContent>
               <p className="text-sm text-orange-800">
                 {stats.atRisk} estudante{stats.atRisk !== 1 ? 's' : ''}{' '}
-                {stats.atRisk !== 1 ? 'estão' : 'está'} com baixo progresso ou sem acessar há mais de 2 dias.
+                {stats.atRisk !== 1 ? 'estão' : 'está'} em risco.
               </p>
+              {stats.atRisk > 0 && (
+                <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-orange-900">
+                  {students.filter(s => s.risk.is_at_risk).slice(0, 5).map(s => (
+                    <li key={s.id}><strong>{s.name}</strong>: {s.risk.reason}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3 text-xs text-orange-800">Critério: ainda não iniciou, ou menos de 50% concluído e sem atividade há 2 dias ou mais.</p>
             </CardContent>
           </Card>
           <Card className="border-green-200 bg-green-50">

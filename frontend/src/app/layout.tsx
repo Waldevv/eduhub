@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import { Providers } from "./providers";
 import { AuthProvider } from "@/contexts/AuthContext";
+import { DiscordLinkFeedback } from "@/components/layout/DiscordLinkFeedback";
+import { AppToaster } from "@/components/feedback/AppToaster";
 
 export const metadata: Metadata = {
   title: "EduHub",
@@ -16,9 +17,11 @@ export default function RootLayout({
   return (
     <html lang="pt-BR">
       <body suppressHydrationWarning>
-        <Providers>
-          <AuthProvider>{children}</AuthProvider>
-        </Providers>
+        <AuthProvider>
+          <DiscordLinkFeedback />
+          {children}
+          <AppToaster />
+        </AuthProvider>
       </body>
     </html>
   );

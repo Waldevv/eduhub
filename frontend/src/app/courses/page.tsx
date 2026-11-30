@@ -1,5 +1,6 @@
 'use client';
 
+import { newLessonLink } from '@/lib/lesson-flow';
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -19,6 +20,7 @@ import { DeleteConfirmationModal } from "@/modules/courses/components/DeleteConf
 import { coursesApi, type Course } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 
+import { notify } from '@/lib/notify';
 export default function Courses() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
@@ -58,9 +60,10 @@ export default function Courses() {
         start_date: formData.start_date || undefined,
         end_date: formData.end_date || undefined,
       });
+      notify.success('Curso criado', `"${formData.name}" já está na sua lista.`);
       fetchCourses();
     } catch {
-      alert('Erro ao criar curso. Tente novamente.');
+      notify.error('Não foi possível criar o curso', 'Tente novamente.');
     }
   };
 
@@ -76,9 +79,10 @@ export default function Courses() {
         end_date: formData.end_date || undefined,
       });
       setEditingCourse(null);
+      notify.success('Curso atualizado', `"${formData.name}" foi salvo.`);
       fetchCourses();
     } catch {
-      alert('Erro ao atualizar curso. Tente novamente.');
+      notify.error('Não foi possível atualizar o curso', 'Tente novamente.');
     }
   };
 
@@ -86,10 +90,11 @@ export default function Courses() {
     if (!deletingCourse) return;
     try {
       await coursesApi.delete(deletingCourse.id);
+      notify.success('Curso excluído', `"${deletingCourse.title}" foi removido.`);
       setDeletingCourse(null);
       fetchCourses();
     } catch {
-      alert('Erro ao excluir curso. Tente novamente.');
+      notify.error('Não foi possível excluir o curso', 'Tente novamente.');
     }
   };
 
@@ -126,7 +131,7 @@ export default function Courses() {
                   <p className="text-sm text-slate-600">Total de Cursos</p>
                   <p className="text-3xl font-semibold text-slate-900 mt-1">{courses.length}</p>
                 </div>
-                <BookOpen className="w-8 h-8 text-teal-600" />
+                <BookOpen className="w-8 h-8 text-primary" />
               </div>
             </CardContent>
           </Card>
@@ -174,8 +179,8 @@ export default function Courses() {
         <Card className="mb-6">
           <CardContent className="pt-6">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <Input
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+              <Input aria-label="Buscar cursos"
                 placeholder="Buscar por nome, descrição ou categoria..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -250,7 +255,7 @@ export default function Courses() {
                         </span>
                       </div>
                       <div className="flex gap-2 mt-4">
-                        <Link href={`/courses/${course.id}`} className="flex-1">
+                        <Link href={newLessonLink(course.id)} className="flex-1">
                           <Button variant="outline" size="sm" className="w-full">
                             <Plus className="w-3 h-3 mr-1" />Nova Aula
                           </Button>
@@ -274,14 +279,14 @@ export default function Courses() {
           <Card>
             <CardContent className="pt-12 pb-12 text-center">
               <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <BookOpen className="w-8 h-8 text-slate-400" />
+                <BookOpen className="w-8 h-8 text-slate-500" />
               </div>
               <h3 className="font-medium text-slate-900 mb-2">Nenhum curso encontrado</h3>
               <p className="text-sm text-slate-600 mb-4">
                 {searchTerm ? 'Tente outro termo de busca' : 'Comece criando seu primeiro curso'}
               </p>
               {!searchTerm && (
-                <Button onClick={() => setIsCreateModalOpen(true)} className="bg-teal-700 hover:bg-teal-800">
+                <Button onClick={() => setIsCreateModalOpen(true)} className="bg-primary hover:bg-primary-hover">
                   <Plus className="w-4 h-4 mr-2" />Criar Primeiro Curso
                 </Button>
               )}

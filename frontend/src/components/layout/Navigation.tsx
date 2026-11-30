@@ -3,18 +3,11 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { BookOpen, FileQuestion, LogOut } from "lucide-react";
-import { useAuth } from "@/contexts/AuthContext";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { BookOpen, FileQuestion } from "lucide-react";
+import { UserMenu } from "@/components/layout/UserMenu";
 
 export function Navigation() {
   const pathname = usePathname();
-  const { user, logout } = useAuth();
 
   const links = [
     { href: "/courses", label: "Cursos", icon: BookOpen },
@@ -55,41 +48,9 @@ export function Navigation() {
           })}
         </div>
 
-        {user && (
-          <div className="ml-auto">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-white/10 transition-colors">
-                  {user.avatar ? (
-                    <Image
-                      src={user.avatar}
-                      alt={user.name ?? ''}
-                      width={28}
-                      height={28}
-                      className="rounded-full"
-                    />
-                  ) : (
-                    <div className="w-7 h-7 rounded-full bg-violet-400 flex items-center justify-center text-white text-xs font-medium">
-                      {user.name?.[0]?.toUpperCase() ?? 'U'}
-                    </div>
-                  )}
-                  <span className="text-sm font-medium text-white max-w-[120px] truncate hidden sm:block">
-                    {user.name}
-                  </span>
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem
-                  onClick={logout}
-                  className="text-red-600 focus:text-red-600 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4 mr-2" />
-                  Sair
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        )}
+        <div className="ml-auto">
+          <UserMenu />
+        </div>
       </div>
     </nav>
   );

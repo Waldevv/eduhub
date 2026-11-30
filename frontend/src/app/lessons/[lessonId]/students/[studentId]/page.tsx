@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Crumbs } from '@/components/layout/Crumbs';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react';
 import { teacherApi, StudentProgressDetail, TeacherBlockDetail } from '@/lib/api';
 
+import { formatNumber } from '@/lib/format-number';
+import { evaluationScoreText, evaluationWaitingText } from '@/lib/evaluation-display';
 const statusConfig: Record<string, { label: string; color: string; icon: React.ElementType }> = {
   completed:   { label: 'Concluído',    color: 'bg-green-100 text-green-700 border-green-200',    icon: CheckCircle },
   in_progress: { label: 'Em Progresso', color: 'bg-blue-100 text-blue-700 border-blue-200',      icon: Clock },
@@ -103,22 +106,22 @@ function EvaluationBlockContent({
   studentId: string;
   onGraded: () => void;
 }) {
+  // só os blocos escolhidos na avaliação entram na conta (se nada foi escolhido, mostra os que têm nota)
   const scoringBlocks = allBlocks.filter(b =>
-    b.block_type !== 'evaluation' && b.block_type !== 'content' && b.block_type !== 'interaction'
+    block.evaluation_blocks.length > 0
+      ? block.evaluation_blocks.includes(b.id)
+      : b.block_type !== 'evaluation' && b.block_type !== 'content' && b.block_type !== 'interaction'
   );
-  const scores = scoringBlocks.map(b => b.latest_score).filter((s): s is number => s != null);
   const evalType = block.evaluation_type ?? 'simple_average';
   const evalLabels: Record<string, string> = {
     simple_average: 'Média Simples', weighted_average: 'Média Ponderada',
     sum: 'Soma de Notas', custom: 'Fórmula Personalizada',
   };
 
-  let autoGrade: number | null = null;
-  if (scores.length > 0) {
-    autoGrade = evalType === 'sum'
-      ? parseFloat(scores.reduce((a, b) => a + b, 0).toFixed(1))
-      : parseFloat((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1));
-  }
+  // nota final calculada no servidor (blocos escolhidos, pesos e fórmula)
+  const result = block.evaluation_result;
+  const autoGrade = result?.status === 'ready' ? result.score : null;
+  const autoGradeText = evaluationScoreText(result);
 
   const displayGrade = block.latest_score ?? autoGrade;
   const [editOpen, setEditOpen] = useState(false);
@@ -161,12 +164,12 @@ function EvaluationBlockContent({
               </div>
               {b.latest_score != null ? (
                 <span className="ml-3 flex-shrink-0 text-sm font-semibold text-slate-700 tabular-nums">
-                  {b.latest_score} pts
+                  {formatNumber(b.latest_score)} pts
                 </span>
               ) : b.is_completed ? (
                 <span className="ml-3 flex-shrink-0 text-xs text-amber-600">Aguardando nota</span>
               ) : (
-                <span className="ml-3 flex-shrink-0 text-xs text-slate-400">Não concluído</span>
+                <span className="ml-3 flex-shrink-0 text-xs text-slate-500">Não concluído</span>
               )}
             </div>
           ))}
@@ -174,13 +177,13 @@ function EvaluationBlockContent({
           <div className="flex items-center justify-between px-3 py-3 bg-slate-50">
             <div>
               <p className="text-xs font-semibold text-slate-600">Nota Final</p>
-              <p className="text-xs text-slate-400">{evalLabels[evalType] ?? 'Avaliação'}</p>
+              <p className="text-xs text-slate-500">{evalLabels[evalType] ?? 'Avaliação'}</p>
             </div>
             <div className="flex items-center gap-2">
-              {autoGrade != null ? (
-                <span className="text-sm font-bold text-teal-700 tabular-nums">{autoGrade} pts</span>
+              {autoGradeText ? (
+                <span className="text-sm font-bold text-primary tabular-nums">{autoGradeText}</span>
               ) : (
-                <span className="text-xs text-slate-400">{scores.length}/{scoringBlocks.length} notas atribuídas</span>
+                <span className="text-xs text-slate-500">{evaluationWaitingText(result)}</span>
               )}
               <button
                 onClick={openEdit}
@@ -192,9 +195,9 @@ function EvaluationBlockContent({
             </div>
           </div>
           {block.latest_score != null && block.latest_score !== autoGrade && (
-            <div className="flex items-center justify-between px-3 py-2.5 bg-teal-50 border-t border-teal-100">
-              <p className="text-xs font-semibold text-teal-700">Nota Final (Reajustada)</p>
-              <span className="text-sm font-bold text-teal-700 tabular-nums">{block.latest_score} pts</span>
+            <div className="flex items-center justify-between px-3 py-2.5 bg-primary-soft border-t border-primary-soft-border">
+              <p className="text-xs font-semibold text-primary">Nota Final (Reajustada)</p>
+              <span className="text-sm font-bold text-primary tabular-nums">{formatNumber(block.latest_score)} pts</span>
             </div>
           )}
         </div>
@@ -207,11 +210,12 @@ function EvaluationBlockContent({
           </DialogHeader>
           <div className="space-y-4 pt-1">
             <div>
-              <label className="text-xs text-slate-500 mb-1.5 block">Pontuação</label>
+              <label htmlFor="block-score" className="text-xs text-slate-500 mb-1.5 block">Pontuação</label>
               <Input
+                id="block-score"
                 type="number"
                 step="0.1"
-                placeholder="Ex: 8.5"
+                placeholder="Ex: 8,5"
                 value={manualScore}
                 onChange={e => setManualScore(e.target.value)}
                 className="text-sm"
@@ -223,7 +227,7 @@ function EvaluationBlockContent({
               <Button variant="outline" size="sm" className="flex-1" onClick={() => setEditOpen(false)}>
                 Cancelar
               </Button>
-              <Button size="sm" className="flex-1 bg-teal-500 hover:bg-teal-600 text-white"
+              <Button size="sm" className="flex-1 bg-primary hover:bg-primary-hover text-white"
                 onClick={handleSave} disabled={saving || !manualScore}>
                 {saving ? 'Salvando...' : 'Salvar'}
               </Button>
@@ -288,9 +292,9 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
           <span className="text-xs text-slate-500">Enviado em {formatDate(block.submission.submitted_at)}</span>
           {block.submission.score !== null && (
             <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-indigo-500" />
-              <span className="text-sm font-semibold text-indigo-700">
-                {block.submission.score}/{block.submission.total_score} pts
+              <Award className="w-4 h-4 text-primary" />
+              <span className="text-sm font-semibold text-primary">
+                {formatNumber(block.submission.score)}/{formatNumber(block.submission.total_score)} pts
               </span>
               {block.submission.is_approved !== null && (
                 block.submission.is_approved
@@ -343,7 +347,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               <div className="bg-slate-50 rounded-lg p-3 space-y-2">
                 {fileUrl && (
                   <a href={fileUrl} target="_blank" rel="noopener noreferrer"
-                    className="flex items-center gap-2 text-sm text-indigo-600 hover:underline">
+                    className="flex items-center gap-2 text-sm text-primary hover:underline">
                     <FileText className="w-4 h-4" />Ver arquivo enviado
                   </a>
                 )}
@@ -352,7 +356,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
                 )}
                 {linkUrl && (
                   <a href={linkUrl} target="_blank" rel="noopener noreferrer"
-                    className="flex items-center gap-2 text-sm text-indigo-600 hover:underline">
+                    className="flex items-center gap-2 text-sm text-primary hover:underline">
                     <ExternalLink className="w-4 h-4" />{linkUrl}
                   </a>
                 )}
@@ -366,9 +370,9 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               <p className="text-sm font-medium text-slate-700">Atribuir Nota</p>
               {alreadyGraded && (
                 <div className="flex items-center gap-2 p-2 bg-slate-50 rounded">
-                  <Award className="w-4 h-4 text-indigo-500" />
-                  <span className="text-sm font-semibold text-indigo-700">
-                    Nota atual: {block.submission.score} pts
+                  <Award className="w-4 h-4 text-primary" />
+                  <span className="text-sm font-semibold text-primary">
+                    Nota atual: {formatNumber(block.submission.score)} pts
                   </span>
                   {block.submission.is_approved
                     ? <Badge className="bg-green-100 text-green-700 border-green-200 text-xs">Aprovado</Badge>
@@ -377,8 +381,9 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               )}
               <div className="flex items-end gap-3">
                 <div className="w-32">
-                  <label className="text-xs text-slate-500 mb-1 block">Pontuação</label>
+                  <label htmlFor="submission-score" className="text-xs text-slate-500 mb-1 block">Pontuação</label>
                   <Input
+                    id="submission-score"
                     type="number"
                     placeholder="Ex: 85"
                     value={gradeScore}
@@ -393,7 +398,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
                       size="sm"
                       type="button"
                       variant={gradeApproved ? 'default' : 'outline'}
-                      className={`h-8 ${gradeApproved ? 'bg-green-600 hover:bg-green-700 text-white' : ''}`}
+                      className={`h-8 ${gradeApproved ? 'bg-success hover:bg-success/90 text-white' : ''}`}
                       onClick={() => setGradeApproved(true)}
                     >
                       Aprovado
@@ -412,7 +417,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               </div>
               <div>
                 <label className="text-xs text-slate-500 mb-1 block">Feedback (opcional)</label>
-                <Textarea
+                <Textarea aria-label="Comentário para o estudante"
                   placeholder="Deixe um comentário para o estudante..."
                   value={gradeFeedback}
                   onChange={(e) => setGradeFeedback(e.target.value)}
@@ -425,7 +430,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
                 type="button"
                 onClick={handleGrade}
                 disabled={grading || !gradeScore}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                className="bg-primary hover:bg-primary-hover text-white"
               >
                 {grading ? 'Salvando...' : alreadyGraded ? 'Atualizar Nota' : 'Validar Entrega'}
               </Button>
@@ -461,7 +466,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               {videoEmbed && <LinkEmbed url={url} />}
               <div className="flex justify-end">
                 <a href={url} target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-indigo-600">
+                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-primary">
                   <ExternalLink className="w-3.5 h-3.5" />Abrir em nova aba
                 </a>
               </div>
@@ -482,7 +487,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               )}
               <div className="flex justify-end">
                 <a href={url} target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-indigo-600">
+                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-primary">
                   <FileText className="w-3.5 h-3.5" />Baixar material
                 </a>
               </div>
@@ -494,7 +499,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
               {externalEmbed && <LinkEmbed url={url} />}
               <div className="flex justify-end">
                 <a href={url} target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-indigo-600">
+                  className="flex items-center gap-2 text-xs text-slate-500 hover:text-primary">
                   <ExternalLink className="w-3.5 h-3.5" />Acessar link externo
                 </a>
               </div>
@@ -556,7 +561,7 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
           <div className="space-y-3">
             {ci?.url && (
               <a href={ci.url} target="_blank" rel="noopener noreferrer"
-                className="flex items-center gap-2 text-sm text-indigo-600 hover:underline">
+                className="flex items-center gap-2 text-sm text-primary hover:underline">
                 <FileText className="w-4 h-4" />Acessar material de síntese
               </a>
             )}
@@ -606,8 +611,8 @@ function BlockCard({ block, allBlocks, studentId, studentName, onGraded }: Block
             ? <CheckCircle className="w-4 h-4 text-green-600" />
             : <div className="w-4 h-4 border-2 border-slate-300 rounded-full" />}
           {open
-            ? <ChevronDown className="w-4 h-4 text-slate-400" />
-            : <ChevronRight className="w-4 h-4 text-slate-400" />}
+            ? <ChevronDown className="w-4 h-4 text-slate-500" />
+            : <ChevronRight className="w-4 h-4 text-slate-500" />}
         </div>
       </button>
 
@@ -663,6 +668,9 @@ export default function StudentProgressPage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200">
+        <div className="max-w-5xl mx-auto px-6 pt-4">
+          <Crumbs items={[{ label: 'Cursos', href: '/courses' }, { label: data.course.title, href: `/courses/${data.course.id}` }, { label: unit.title, href: `/lessons/${lessonId}/published` }, { label: 'Monitoramento', href: `/lessons/${lessonId}/monitoring` }, { label: student.name }]} />
+        </div>
         <div className="max-w-5xl mx-auto px-6 py-4 flex items-center gap-4">
           <Link href={`/lessons/${lessonId}/monitoring`}>
             <Button variant="ghost" size="sm">
@@ -681,7 +689,7 @@ export default function StudentProgressPage() {
           <CardContent className="pt-6">
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
               <Avatar className="w-16 h-16">
-                <AvatarFallback className="bg-indigo-100 text-indigo-700 text-xl">{initials}</AvatarFallback>
+                <AvatarFallback className="bg-primary-soft text-primary text-xl">{initials}</AvatarFallback>
               </Avatar>
               <div className="flex-1 space-y-1">
                 <div className="flex items-center gap-3 flex-wrap">
@@ -694,7 +702,7 @@ export default function StudentProgressPage() {
               </div>
               <div className="text-right space-y-1 min-w-[140px]">
                 <p className="text-sm text-slate-500">Progresso geral</p>
-                <p className="text-3xl font-semibold text-indigo-600">{progress}%</p>
+                <p className="text-3xl font-semibold text-primary">{progress}%</p>
                 <p className="text-xs text-slate-500">{completed_blocks}/{countable_blocks} blocos</p>
               </div>
             </div>
@@ -703,15 +711,15 @@ export default function StudentProgressPage() {
             </div>
             <div className="mt-4 grid grid-cols-3 gap-4 text-sm text-slate-600">
               <div>
-                <p className="text-xs text-slate-400 uppercase tracking-wide">Iniciado em</p>
+                <p className="text-xs text-slate-500 uppercase tracking-wide">Iniciado em</p>
                 <p>{formatDate(started_at)}</p>
               </div>
               <div>
-                <p className="text-xs text-slate-400 uppercase tracking-wide">Último acesso</p>
+                <p className="text-xs text-slate-500 uppercase tracking-wide">Último acesso</p>
                 <p>{formatDate(last_access)}</p>
               </div>
               <div>
-                <p className="text-xs text-slate-400 uppercase tracking-wide">Concluído em</p>
+                <p className="text-xs text-slate-500 uppercase tracking-wide">Concluído em</p>
                 <p>{formatDate(completed_at)}</p>
               </div>
             </div>

@@ -11,6 +11,8 @@ import { Plus, Search, Edit, Trash2, FileQuestion, BookOpen, Loader2 } from "luc
 import { quizzesApi, type Quiz } from "@/lib/api";
 import { CreateQuizModal } from "@/modules/quiz-library/components/CreateQuizModal";
 
+import { ConfirmDialog } from '@/components/feedback/ConfirmDialog';
+import { notify, errorMessage } from '@/lib/notify';
 export default function QuizLibrary() {
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,13 +33,24 @@ export default function QuizLibrary() {
   const handleCreate = async (data: { title: string; description?: string }) => {
     await quizzesApi.create(data);
     setIsCreateModalOpen(false);
+    notify.success('Quiz criado', `"${data.title}" já está no banco de questões.`);
     fetchQuizzes();
   };
 
-  const handleDelete = async (quiz: Quiz) => {
-    if (!confirm(`Excluir o quiz "${quiz.title}"?`)) return;
-    await quizzesApi.delete(quiz.id);
-    fetchQuizzes();
+  const [quizToDelete, setQuizToDelete] = useState<Quiz | null>(null);
+
+  const handleDelete = (quiz: Quiz) => setQuizToDelete(quiz);
+
+  const confirmDelete = async () => {
+    if (!quizToDelete) return;
+    try {
+      await quizzesApi.delete(quizToDelete.id);
+      notify.success('Quiz excluído', `"${quizToDelete.title}" foi removido do banco.`);
+      fetchQuizzes();
+    } catch (err) {
+      notify.error('Não foi possível excluir o quiz', errorMessage(err, 'Tente novamente.'));
+      throw err;
+    }
   };
 
   const filtered = quizzes.filter((q) =>
@@ -57,7 +70,7 @@ export default function QuizLibrary() {
               <h1 className="text-2xl font-semibold text-slate-900">Banco de Questões</h1>
               <p className="text-sm text-slate-600 mt-1">Crie e gerencie quizzes reutilizáveis para suas aulas</p>
             </div>
-            <Button onClick={() => setIsCreateModalOpen(true)} className="bg-teal-700 hover:bg-teal-800">
+            <Button onClick={() => setIsCreateModalOpen(true)} className="bg-primary hover:bg-primary-hover">
               <Plus className="w-4 h-4 mr-2" />Novo Quiz
             </Button>
           </div>
@@ -73,7 +86,7 @@ export default function QuizLibrary() {
                   <p className="text-sm text-slate-600">Total de Quizzes</p>
                   <p className="text-3xl font-semibold text-slate-900 mt-1">{quizzes.length}</p>
                 </div>
-                <FileQuestion className="w-8 h-8 text-teal-600" />
+                <FileQuestion className="w-8 h-8 text-primary" />
               </div>
             </CardContent>
           </Card>
@@ -84,7 +97,7 @@ export default function QuizLibrary() {
                   <p className="text-sm text-slate-600">Total de Questões</p>
                   <p className="text-3xl font-semibold text-slate-900 mt-1">{totalQuestions}</p>
                 </div>
-                <BookOpen className="w-8 h-8 text-teal-600" />
+                <BookOpen className="w-8 h-8 text-primary" />
               </div>
             </CardContent>
           </Card>
@@ -93,8 +106,8 @@ export default function QuizLibrary() {
         <Card className="mb-6">
           <CardContent className="pt-6">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <Input
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
+              <Input aria-label="Buscar quizzes"
                 placeholder="Buscar por título ou descrição..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -125,7 +138,7 @@ export default function QuizLibrary() {
                 <CardContent>
                   <div className="space-y-4">
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="bg-teal-50 text-teal-700 border-teal-200">
+                      <Badge variant="outline" className="bg-primary-soft text-primary border-primary-soft-border">
                         {quiz._count?.questions ?? 0} {quiz._count?.questions === 1 ? 'questão' : 'questões'}
                       </Badge>
                     </div>
@@ -153,14 +166,14 @@ export default function QuizLibrary() {
           <Card>
             <CardContent className="pt-12 pb-12 text-center">
               <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <FileQuestion className="w-8 h-8 text-slate-400" />
+                <FileQuestion className="w-8 h-8 text-slate-500" />
               </div>
               <h3 className="font-medium text-slate-900 mb-2">Nenhum quiz encontrado</h3>
               <p className="text-sm text-slate-600 mb-4">
                 {searchTerm ? 'Tente outro termo de busca' : 'Comece criando seu primeiro quiz'}
               </p>
               {!searchTerm && (
-                <Button onClick={() => setIsCreateModalOpen(true)} className="bg-teal-700 hover:bg-teal-800">
+                <Button onClick={() => setIsCreateModalOpen(true)} className="bg-primary hover:bg-primary-hover">
                   <Plus className="w-4 h-4 mr-2" />Criar Primeiro Quiz
                 </Button>
               )}
@@ -173,6 +186,17 @@ export default function QuizLibrary() {
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         onSave={handleCreate}
+      />
+
+      <ConfirmDialog
+        open={!!quizToDelete}
+        onOpenChange={(open) => { if (!open) setQuizToDelete(null); }}
+        title="Excluir quiz?"
+        image="excluirQuizQuestao"
+        description={`"${quizToDelete?.title ?? ''}" e todas as suas questões serão excluídos do banco. Esta ação não pode ser desfeita.`}
+        confirmLabel="Excluir"
+        destructive
+        onConfirm={confirmDelete}
       />
     </div>
   );

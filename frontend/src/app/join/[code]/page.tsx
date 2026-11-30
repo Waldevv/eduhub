@@ -1,14 +1,18 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { BookOpen, Users, CalendarDays, LogIn, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
-import { coursesApi, type CoursePublic } from '@/lib/api';
+import { AlertCircle, BookOpen, CalendarDays, CheckCircle, Clock, Loader2, LogIn, Users } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { AuthShell } from '@/components/auth/AuthShell';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { rememberReturnTo } from '@/lib/return-to';
+import { ApiError, coursesApi, type CoursePublic } from '@/lib/api';
+
+type Problem = 'invalid' | 'expired' | null;
 
 export default function JoinCoursePage() {
   const params = useParams();
@@ -17,135 +21,150 @@ export default function JoinCoursePage() {
 
   const [course, setCourse] = useState<CoursePublic | null>(null);
   const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const [problem, setProblem] = useState<Problem>(null);
   const [joining, setJoining] = useState(false);
-  const [joined, setJoined] = useState(false);
+  const [joined, setJoined] = useState<{ alreadyMember: boolean; courseId: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     coursesApi.getByInviteCode(code)
       .then(setCourse)
-      .catch(() => setNotFound(true))
+      .catch((err: unknown) => setProblem(err instanceof ApiError && err.code === 'expired' ? 'expired' : 'invalid'))
       .finally(() => setLoading(false));
   }, [code]);
 
   const handleJoin = async () => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
     if (!token) {
-      sessionStorage.setItem('join_redirect', `/join/${code}`);
+      rememberReturnTo(`/join/${code}`);
       router.push('/login');
       return;
     }
     setJoining(true);
     setError(null);
     try {
-      await coursesApi.joinByCode(code);
-      setJoined(true);
+      const result = await coursesApi.joinByCode(code);
+      setJoined({ alreadyMember: false, courseId: result.course_id });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erro ao entrar no curso');
+      if (err instanceof ApiError && err.code === 'already_enrolled') {
+        setJoined({ alreadyMember: true, courseId: String(err.data?.course_id ?? course?.id ?? '') });
+      } else if (err instanceof ApiError && err.code === 'expired') {
+        setProblem('expired');
+      } else {
+        setError(err instanceof Error ? err.message : 'Erro ao entrar no curso');
+      }
     } finally {
       setJoining(false);
     }
   };
 
-  const formatDate = (d: string | null) =>
-    d ? format(new Date(d), "dd 'de' MMM yyyy", { locale: ptBR }) : null;
+  const isLogged = typeof window !== 'undefined' && !!localStorage.getItem('auth_token');
 
-  if (loading) return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-      <Loader2 className="w-8 h-8 animate-spin text-violet-600" />
-    </div>
-  );
+  if (loading) {
+    return (
+      <AuthShell width="max-w-lg" backTo={null}>
+        <div role="status" className="flex flex-col items-center gap-3 py-8 text-sm text-slate-600">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" aria-hidden="true" />Buscando o curso...
+        </div>
+      </AuthShell>
+    );
+  }
 
-  if (notFound) return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-      <Card className="w-full max-w-md mx-4">
-        <CardContent className="p-8 text-center">
-          <AlertCircle className="w-12 h-12 text-red-400 mx-auto mb-4" />
-          <h2 className="text-lg font-semibold text-slate-800 mb-2">Código inválido</h2>
-          <p className="text-slate-500 text-sm">O código <span className="font-bold text-slate-700">{code}</span> não corresponde a nenhum curso.</p>
-        </CardContent>
-      </Card>
-    </div>
-  );
+  if (problem || !course) {
+    const expired = problem === 'expired';
+    return (
+      <AuthShell width="max-w-md" backTo={null}>
+        <div role="alert" className="flex flex-col items-center gap-3 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-50">
+            {expired ? <Clock className="h-7 w-7 text-red-700" aria-hidden="true" /> : <AlertCircle className="h-7 w-7 text-red-700" aria-hidden="true" />}
+          </div>
+          <h1 className="text-xl font-semibold text-slate-900">{expired ? 'Convite expirado' : 'Código inválido'}</h1>
+          <p className="text-sm text-slate-600">
+            {expired
+              ? <>O convite <strong className="text-slate-900">{code}</strong> não está mais disponível. Peça um novo código ao seu professor.</>
+              : <>O código <strong className="text-slate-900">{code}</strong> não corresponde a nenhum curso.</>}
+          </p>
+          <Button asChild variant="outline" className="mt-2">
+            <Link href="/student">Digitar outro código</Link>
+          </Button>
+        </div>
+      </AuthShell>
+    );
+  }
 
-  if (!course) return null;
+  // só a parte da data, para o fuso horário não empurrar o dia
+  const startDate = course.start_date
+    ? format(new Date(`${course.start_date.slice(0, 10)}T00:00:00`), "dd 'de' MMM yyyy", { locale: ptBR })
+    : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-      <Card className="w-full max-w-lg">
-        <CardContent className="p-8">
-          <div className="text-center mb-6">
-            <div className="w-16 h-16 bg-teal-100 rounded-full flex items-center justify-center mx-auto mb-4">
-              <BookOpen className="w-8 h-8 text-teal-700" />
-            </div>
-            <p className="text-xs font-medium text-teal-600 uppercase tracking-wider mb-2">Convite para o curso</p>
-            <h1 className="text-2xl font-bold text-slate-900 mb-2">{course.title}</h1>
-            {course.category && (
-              <Badge className="bg-teal-100 text-teal-800">{course.category}</Badge>
-            )}
-          </div>
+    <AuthShell width="max-w-lg" backTo={null}>
+      <div className="mb-6 text-center">
+        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-primary-soft">
+          <BookOpen className="h-8 w-8 text-primary-soft-foreground" aria-hidden="true" />
+        </div>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-primary-soft-foreground">Convite para o curso</p>
+        <h1 className="mb-2 text-2xl font-semibold text-slate-900">{course.title}</h1>
+        {course.category && (
+          <Badge variant="outline" className="border-primary-soft-border bg-primary-soft text-primary-soft-foreground">
+            {course.category}
+          </Badge>
+        )}
+      </div>
 
-          {course.description && (
-            <p className="text-slate-600 text-sm text-center mb-6">{course.description}</p>
+      {course.description && <p className="mb-6 text-center text-sm text-slate-700">{course.description}</p>}
+
+      <div className="mb-6 flex justify-center gap-6 text-sm text-slate-600">
+        <span className="flex items-center gap-1.5">
+          <Users className="h-4 w-4" aria-hidden="true" />
+          {course.enrollments} estudante{course.enrollments !== 1 ? 's' : ''}
+        </span>
+        {startDate && (
+          <span className="flex items-center gap-1.5">
+            <CalendarDays className="h-4 w-4" aria-hidden="true" />
+            {startDate}
+          </span>
+        )}
+      </div>
+
+      <div className="mb-6 flex items-center gap-3 rounded-lg bg-slate-50 p-3">
+        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-violet-100 text-sm font-bold text-primary-soft-foreground" aria-hidden="true">
+          {course.teacher.name?.[0]?.toUpperCase() ?? 'P'}
+        </div>
+        <div>
+          <p className="text-xs text-slate-600">Professor</p>
+          <p className="text-sm font-medium text-slate-900">{course.teacher.name}</p>
+        </div>
+      </div>
+
+      {joined ? (
+        <div role="status" className="text-center">
+          <CheckCircle className="mx-auto mb-3 h-10 w-10 text-success" aria-hidden="true" />
+          <p className="mb-1 font-semibold text-slate-900">
+            {joined.alreadyMember ? 'Você já faz parte deste curso.' : 'Você entrou no curso!'}
+          </p>
+          <p className="mb-4 text-sm text-slate-600">Ele aparece na sua lista de cursos.</p>
+          <Button
+            className="w-full bg-primary text-white hover:bg-primary-hover"
+            onClick={() => router.push(joined.courseId ? `/student/courses/${joined.courseId}` : '/student')}
+          >
+            Abrir o curso
+          </Button>
+        </div>
+      ) : (
+        <>
+          {error && <p role="alert" className="mb-3 text-center text-sm text-red-700">{error}</p>}
+          <Button className="h-11 w-full bg-primary text-white hover:bg-primary-hover" onClick={handleJoin} disabled={joining}>
+            <LogIn aria-hidden="true" />
+            {joining ? 'Entrando...' : 'Entrar no Curso'}
+          </Button>
+          {!isLogged && (
+            <p className="mt-3 text-center text-xs text-slate-600">
+              É necessário entrar com sua conta Google ou Discord para fazer parte do curso.
+            </p>
           )}
-
-          <div className="flex justify-center gap-6 mb-6 text-sm text-slate-500">
-            <div className="flex items-center gap-1">
-              <Users className="w-4 h-4" />
-              <span>{course.enrollments} estudante{course.enrollments !== 1 ? 's' : ''}</span>
-            </div>
-            {course.start_date && (
-              <div className="flex items-center gap-1">
-                <CalendarDays className="w-4 h-4" />
-                <span>{formatDate(course.start_date)}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-slate-50 rounded-lg p-3 flex items-center gap-3 mb-6">
-            {course.teacher.avatar ? (
-              <img src={course.teacher.avatar} alt={course.teacher.name} className="w-9 h-9 rounded-full" />
-            ) : (
-              <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-slate-500 text-sm font-medium">
-                {course.teacher.name[0]}
-              </div>
-            )}
-            <div>
-              <p className="text-xs text-slate-500">Professor</p>
-              <p className="text-sm font-medium text-slate-800">{course.teacher.name}</p>
-            </div>
-          </div>
-
-          {joined ? (
-            <div className="text-center">
-              <CheckCircle className="w-10 h-10 text-green-500 mx-auto mb-3" />
-              <p className="font-semibold text-slate-800 mb-1">Você entrou no curso!</p>
-              <p className="text-sm text-slate-500 mb-4">Em breve você poderá acessar as aulas.</p>
-              <Button className="bg-teal-700 hover:bg-teal-800 w-full" onClick={() => router.push('/student')}>
-                Ver Meus Cursos
-              </Button>
-            </div>
-          ) : (
-            <>
-              {error && (
-                <p className="text-sm text-red-600 text-center mb-3">{error}</p>
-              )}
-              <Button
-                className="bg-teal-700 hover:bg-teal-800 w-full"
-                onClick={handleJoin}
-                disabled={joining}
-              >
-                <LogIn className="w-4 h-4 mr-2" />
-                {joining ? 'Entrando...' : 'Entrar no Curso'}
-              </Button>
-              <p className="text-xs text-slate-400 text-center mt-3">
-                É necessário fazer login com Discord para entrar no curso.
-              </p>
-            </>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+        </>
+      )}
+    </AuthShell>
   );
 }

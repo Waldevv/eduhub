@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { CategoryCombobox } from '@/components/ui/category-combobox';
 import { DatePicker } from '@/components/ui/date-picker';
+import { toDateText, fromDateText } from '@/lib/date-text';
 
 interface EditCourseModalProps {
   open: boolean;
@@ -94,8 +95,8 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
             </div>
 
             <div className="space-y-2">
-              <Label>Categoria *</Label>
-              <CategoryCombobox value={category} onChange={setCategory} />
+              <Label htmlFor="edit-course-category">Categoria *</Label>
+              <CategoryCombobox id="edit-course-category" value={category} onChange={setCategory} />
             </div>
 
             <div className="space-y-2">
@@ -123,20 +124,22 @@ export function EditCourseModal({ open, onOpenChange, course, onSave }: EditCour
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Data de Início *</Label>
+                <Label htmlFor="edit-course-start">Data de Início *</Label>
                 <DatePicker
-                  value={startDate}
-                  onChange={setStartDate}
+                  id="edit-course-start"
+                  value={toDateText(startDate)}
+                  onChange={(text) => setStartDate(fromDateText(text))}
                   placeholder="Selecionar início"
                 />
               </div>
               <div className="space-y-2">
-                <Label>Data de Fim <span className="text-slate-400 font-normal">(opcional)</span></Label>
+                <Label htmlFor="edit-course-end">Data de Fim <span className="text-slate-500 font-normal">(opcional)</span></Label>
                 <DatePicker
-                  value={endDate}
-                  onChange={setEndDate}
+                  id="edit-course-end"
+                  value={toDateText(endDate)}
+                  onChange={(text) => setEndDate(fromDateText(text))}
                   placeholder="Selecionar fim"
-                  disabled={startDate ? (date) => date < startDate : undefined}
+                  min={toDateText(startDate) || undefined}
                 />
               </div>
             </div>

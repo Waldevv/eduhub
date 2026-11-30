@@ -2,6 +2,9 @@
 
 import { Suspense, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { Loader2 } from 'lucide-react';
+import { takeReturnTo } from '@/lib/return-to';
+import { AuthShell } from '@/components/auth/AuthShell';
 
 function AuthCallbackInner() {
   const searchParams = useSearchParams();
@@ -30,10 +33,9 @@ function AuthCallbackInner() {
         return;
       }
 
-      const redirect = sessionStorage.getItem('join_redirect');
+      const redirect = takeReturnTo();
 
       if (redirect) {
-        sessionStorage.removeItem('join_redirect');
         window.location.href = redirect;
       } else {
         window.location.href =
@@ -45,15 +47,12 @@ function AuthCallbackInner() {
   }, [searchParams]);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-white">
-      <div className="flex flex-col items-center gap-4">
-        <div className="h-10 w-10 animate-spin rounded-full border-2 border-violet-200 border-t-violet-950" />
-
-        <p className="text-sm font-medium text-violet-950">
-          Autenticando...
-        </p>
+    <AuthShell width="max-w-md" backTo={null}>
+      <div role="status" className="flex flex-col items-center gap-4 py-6 text-center">
+        <Loader2 className="h-10 w-10 animate-spin text-primary" aria-hidden="true" />
+        <p className="text-sm font-medium text-slate-900">Autenticando...</p>
       </div>
-    </div>
+    </AuthShell>
   );
 }
 

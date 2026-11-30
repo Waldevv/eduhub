@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { AlertTriangle } from "lucide-react";
 
+import { ModalIllustration } from '@/components/feedback/ModalIllustration';
 interface DeleteConfirmationModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -35,23 +36,13 @@ export function DeleteConfirmationModal({
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="flex items-center justify-center w-12 h-12 rounded-full bg-red-100">
-              <AlertTriangle className="w-6 h-6 text-red-600" />
-            </div>
-            <AlertDialogTitle className="text-xl">{title}</AlertDialogTitle>
-          </div>
-          <AlertDialogDescription className="space-y-3">
-            <p>{description}</p>
-            {itemName && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-                <p className="font-medium text-slate-900">{itemName}</p>
-              </div>
-            )}
-            {warningMessage && (
-              <p className="text-red-600 font-medium">{warningMessage}</p>
-            )}
-            <p className="font-semibold">Esta ação não pode ser desfeita.</p>
+          <AlertDialogTitle className="text-xl">{title}</AlertDialogTitle>
+          <ModalIllustration name="excluirItem" />
+          <AlertDialogDescription>
+            {description}
+            {itemName && <> &ldquo;{itemName}&rdquo;.</>}
+            {warningMessage && <> {warningMessage}</>}
+            {' '}Esta ação não pode ser desfeita.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

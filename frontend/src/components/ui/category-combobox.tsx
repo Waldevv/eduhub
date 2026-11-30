@@ -34,9 +34,10 @@ interface CategoryComboboxProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  id?: string;
 }
 
-export function CategoryCombobox({ value, onChange, placeholder = 'Buscar ou digitar categoria...' }: CategoryComboboxProps) {
+export function CategoryCombobox({ value, onChange, placeholder = 'Buscar ou digitar categoria...', id }: CategoryComboboxProps) {
   const [open, setOpen] = useState(false);
   const [inputValue, setInputValue] = useState(value);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -73,6 +74,7 @@ export function CategoryCombobox({ value, onChange, placeholder = 'Buscar ou dig
     <div ref={containerRef} className="relative">
       <div className="relative">
         <Input
+          id={id}
           value={inputValue}
           onChange={handleInputChange}
           onFocus={() => setOpen(true)}
@@ -83,9 +85,10 @@ export function CategoryCombobox({ value, onChange, placeholder = 'Buscar ou dig
           variant="ghost"
           size="sm"
           className="absolute right-0 top-0 h-full px-2 hover:bg-transparent"
+          aria-label="Mostrar categorias"
           onClick={() => setOpen(o => !o)}
         >
-          <ChevronsUpDown className="w-4 h-4 text-slate-400" />
+          <ChevronsUpDown className="w-4 h-4 text-slate-500" aria-hidden="true" />
         </Button>
       </div>
 
@@ -104,7 +107,7 @@ export function CategoryCombobox({ value, onChange, placeholder = 'Buscar ou dig
                 onClick={() => handleSelect(category)}
                 className={cn(
                   'w-full text-left px-3 py-2 text-sm hover:bg-slate-50 flex items-center justify-between',
-                  value === category && 'bg-indigo-50 text-indigo-700'
+                  value === category && 'bg-primary-soft text-primary-soft-foreground'
                 )}
               >
                 {category}

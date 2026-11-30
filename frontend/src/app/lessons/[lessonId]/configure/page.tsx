@@ -1,39 +1,73 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { ArrowLeft, Plus, FileText, CheckSquare, MessageSquare, Target, Calculator, ClipboardList, Loader2 } from 'lucide-react';
-import { Block, BlockType } from '@/types/lesson';
-import { BlockCard } from '@/modules/lessons/components/BlockCard';
-import { BlockConfigModal } from '@/modules/lessons/components/BlockConfigModal';
-import { unitsApi, blocksApi, type Unit, type ApiBlock } from '@/lib/api';
+import { ArrowLeft, ArrowRight, Loader2, Plus } from 'lucide-react';
 import { DndProvider, useDrag, useDrop } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { InfoTip } from '@/components/ui/info-tip';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { BlockCard } from '@/modules/lessons/components/BlockCard';
+import { BlockConfigModal } from '@/modules/lessons/components/BlockConfigModal';
+import { LessonFlowActions, LessonFlowHeader } from '@/modules/lessons/components/LessonFlowHeader';
+import { ProgressLossDialog } from '@/modules/lessons/components/ProgressLossDialog';
+import { DiscordRequirementDialog } from '@/modules/courses/components/DiscordRequirementDialog';
+import { useLessonSave } from '@/modules/lessons/useLessonSave';
+import { blockTypeList } from '@/lib/block-types';
+import { getBlockIssues } from '@/lib/block-issues';
+import { NEW_LESSON, lessonLinks, useLessonMode } from '@/lib/lesson-flow';
+import { useLessonFlow } from '@/lib/lesson-flow-store';
+import { useAuth } from '@/contexts/AuthContext';
+import type { Block, BlockType } from '@/types/lesson';
 
+import { ModalIllustration } from '@/components/feedback/ModalIllustration';
 const DRAG_TYPE_BLOCK = 'BLOCK';
+
+const pageTip = (
+  <>
+    Uma <strong>aula</strong> é montada com <strong>blocos</strong>. Cada bloco é uma etapa da aula
+    (conteúdo, atividade, interação...) e o estudante passa por eles na ordem da lista.
+  </>
+);
+const addTip = (
+  <>
+    Cada tipo de bloco é um tipo de etapa: <strong>conteúdo</strong> para ensinar, <strong>atividade</strong> e
+    <strong> exame</strong> para avaliar, <strong>interação</strong> para conversar no Discord,
+    <strong> consolidação</strong> para revisar e <strong>avaliação</strong> para fechar a nota da aula.
+  </>
+);
+const sequenceTip = (
+  <>
+    O estudante vê os blocos nesta ordem. Arraste os cards (ou use as setas) para reordenar e use o botão
+    <strong> Configurar</strong> de cada bloco para definir seus detalhes.
+  </>
+);
 
 interface DraggableBlockProps {
   block: Block;
   index: number;
-  isLast: boolean;
-  onMove: (dragIndex: number, hoverIndex: number) => void;
-  onDragEnd: () => void;
+  total: number;
+  readOnly: boolean;
+  onMove: (from: number, to: number) => void;
   onConfigure: (block: Block) => void;
   onToggle: (blockId: string, enabled: boolean) => void;
   onDelete: (blockId: string) => void;
 }
 
-function DraggableBlock({ block, index, isLast, onMove, onDragEnd, onConfigure, onToggle, onDelete }: DraggableBlockProps) {
+function DraggableBlock({ block, index, total, readOnly, onMove, onConfigure, onToggle, onDelete }: DraggableBlockProps) {
   const ref = useRef<HTMLDivElement>(null);
 
   const [{ isDragging }, drag, dragPreview] = useDrag({
     type: DRAG_TYPE_BLOCK,
     item: { index },
+    canDrag: !readOnly,
     collect: (monitor) => ({ isDragging: monitor.isDragging() }),
-    end: onDragEnd,
   });
 
   const [, drop] = useDrop({
@@ -48,261 +82,274 @@ function DraggableBlock({ block, index, isLast, onMove, onDragEnd, onConfigure, 
   drop(dragPreview(ref));
 
   return (
-    <div ref={ref} className={`relative ${isDragging ? 'opacity-40' : ''}`}>
-      <div className="absolute -left-3 top-4 w-6 h-6 bg-teal-700 text-white rounded-full flex items-center justify-center text-xs font-medium z-10 select-none">
+    <div ref={ref} className={`relative pl-5 ${isDragging ? 'opacity-40' : ''}`}>
+      <span className="absolute -left-1 top-4 z-10 flex h-7 w-7 select-none items-center justify-center rounded-full bg-primary text-xs font-semibold text-white">
         {index + 1}
-      </div>
+      </span>
       <BlockCard
         block={block}
+        readOnly={readOnly}
         dragHandleRef={drag as unknown as React.Ref<HTMLDivElement>}
         onConfigure={onConfigure}
         onToggle={onToggle}
         onDelete={onDelete}
+        onMoveUp={index > 0 ? () => onMove(index, index - 1) : undefined}
+        onMoveDown={index < total - 1 ? () => onMove(index, index + 1) : undefined}
       />
-      {!isLast && (
-        <div className="flex justify-center my-1">
-          <div className="w-0.5 h-4 bg-slate-200" />
-        </div>
-      )}
     </div>
   );
 }
 
-const BLOCK_TYPES: { type: BlockType; label: string; icon: React.ElementType; description: string; color: string }[] = [
-  { type: 'content',      label: 'Conteúdo',      icon: FileText,     description: 'Texto, vídeo, arquivo ou link externo',          color: 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-900' },
-  { type: 'activity',     label: 'Atividade',     icon: CheckSquare,   description: 'Quiz, tarefa ou exercício prático',               color: 'bg-green-50 hover:bg-green-100 border-green-200 text-green-900' },
-  { type: 'exam',         label: 'Exame',         icon: ClipboardList, description: 'Avaliação formal individual com quiz ou tarefa',   color: 'bg-red-50 hover:bg-red-100 border-red-200 text-red-900' },
-  { type: 'interaction',  label: 'Interação',     icon: MessageSquare, description: 'Canal, fórum, thread ou palco no Discord',        color: 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-900' },
-  { type: 'consolidation',label: 'Consolidação',  icon: Target,       description: 'Quiz de revisão, revisão guiada ou resumo',       color: 'bg-orange-50 hover:bg-orange-100 border-orange-200 text-orange-900' },
-  { type: 'evaluation',   label: 'Avaliação',     icon: Calculator,   description: 'Cálculo da nota final da aula',                   color: 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900' },
-];
-
-function apiBlockToBlock(b: ApiBlock): Block {
-  return {
-    id: b.id,
-    type: b.block_type as BlockType,
-    title: b.title,
-    enabled: b.status !== 'disabled',
-    required: b.is_required,
-    order: b.sequence_order,
-    config: (b.config_json as Block['config']) ?? {},
-    dependencies: [],
-  };
-}
-
-export default function ConfigureLesson() {
+function ConfigureFlowInner() {
   const params = useParams();
   const router = useRouter();
-  const lessonId = params.lessonId as string;
+  const lessonParam = params.lessonId as string;
+  const isNewRoute = lessonParam === NEW_LESSON;
 
-  const [unit, setUnit] = useState<Unit | null>(null);
-  const [blocks, setBlocks] = useState<Block[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
-  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
-  const [addedAnnouncementTypes, setAddedAnnouncementTypes] = useState<Set<string>>(new Set());
+  const { mode, readOnly, creating, startEditing, stopEditing } = useLessonMode(isNewRoute);
+  const flow = useLessonFlow();
+  const { state, loading, loadError, ready } = flow;
+  const save = useLessonSave();
+  const { user } = useAuth();
 
-  const fetchBlocks = useCallback(async () => {
-    try {
-      const [unitData, blocksData] = await Promise.all([
-        unitsApi.get(lessonId),
-        blocksApi.listByUnit(lessonId),
-      ]);
-      setUnit(unitData);
-      setBlocks(blocksData.map(apiBlockToBlock));
-    } catch {
-    } finally {
-      setLoading(false);
+  const [selected, setSelected] = useState<Block | null>(null);
+  const [discordGateOpen, setDiscordGateOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Block | null>(null);
+
+  const resumeKey = `resume_interaction_${lessonParam}`;
+
+  useEffect(() => {
+    if (ready && !isNewRoute) void flow.loadLesson(lessonParam);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessonParam, ready]);
+
+  // recarregou a página no meio da criação: não há o que mostrar, volta para a etapa 1
+  useEffect(() => {
+    if (ready && isNewRoute && !loading && !save.done && (!state.loaded || state.lessonId !== null)) {
+      router.replace(lessonLinks.info(null, 'new'));
     }
-  }, [lessonId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, isNewRoute, state.loaded, state.lessonId, loading, save.done]);
 
-  useEffect(() => { fetchBlocks(); }, [fetchBlocks]);
-
-  const handleAddBlock = async (type: BlockType) => {
-    const label = BLOCK_TYPES.find(b => b.type === type)?.label ?? 'Bloco';
-    const created = await blocksApi.create({
-      unit_id: lessonId,
-      title: `Novo ${label}`,
-      block_type: type,
-      is_required: true,
-    });
-    setBlocks(prev => [...prev, apiBlockToBlock(created)]);
-    if (unit?.is_published && (type === 'content' || type === 'activity')) {
-      setAddedAnnouncementTypes(prev => new Set([...prev, type]));
-    }
-  };
-
-  const handleConfigure = (block: Block) => {
-    setSelectedBlock(block);
-    setIsConfigModalOpen(true);
-  };
-
-  const handleSaveBlock = async (updated: Block) => {
-    await blocksApi.update(updated.id, {
-      title: updated.title,
-      is_required: updated.required,
-      config_json: updated.config as Record<string, unknown>,
-    });
-    setBlocks(prev => prev.map(b => b.id === updated.id ? updated : b));
-  };
-
-  const handleToggle = async (blockId: string, enabled: boolean) => {
-    await blocksApi.update(blockId, { status: enabled ? 'draft' : 'disabled' });
-    setBlocks(prev => prev.map(b => b.id === blockId ? { ...b, enabled } : b));
-  };
-
-  const handleDelete = async (blockId: string) => {
+  // volta do Discord depois de conectar a conta: reabre o diálogo do bloco de interação
+  useEffect(() => {
+    if (!user?.discord_id || !state.loaded) return;
     try {
-      await blocksApi.delete(blockId);
-      const remaining = blocks.filter(b => b.id !== blockId);
-      const reordered = remaining.map((b, i) => ({ ...b, order: i + 1 }));
-      if (reordered.length > 0) {
-        await blocksApi.reorder(reordered.map(b => ({ id: b.id, sequence_order: b.order }))).catch(() => {});
+      if (sessionStorage.getItem(resumeKey)) {
+        sessionStorage.removeItem(resumeKey);
+        setDiscordGateOpen(true);
       }
-      setBlocks(reordered);
-    } catch {
-      alert('Erro ao excluir bloco. Verifique se o servidor está rodando.');
+    } catch { /* sem armazenamento */ }
+  }, [user?.discord_id, state.loaded, resumeKey]);
+
+  const lessonId = state.lessonId;
+  const backTo = state.courseId ? `/courses/${state.courseId}` : '/courses';
+  const blocks = state.blocks;
+  const pending = blocks.filter((b) => b.enabled && getBlockIssues(b).length > 0).length;
+
+  const handleAdd = (type: BlockType) => {
+    if (type === 'interaction') {
+      setDiscordGateOpen(true);
+      return;
     }
+    flow.addBlock(type);
   };
 
-  const handleMove = useCallback((dragIndex: number, hoverIndex: number) => {
-    setBlocks(prev => {
-      const next = [...prev];
-      const [moved] = next.splice(dragIndex, 1);
-      next.splice(hoverIndex, 0, moved);
-      return next;
-    });
-  }, []);
+  const cancelCreation = () => {
+    flow.discard();
+    router.push(backTo);
+  };
+  const cancelEditing = () => {
+    flow.discard();
+    stopEditing();
+  };
 
-  const handleDragEnd = useCallback(async () => {
-    await blocksApi.reorder(
-      blocks.map((b, i) => ({ id: b.id, sequence_order: i + 1 }))
-    ).catch(() => {});
-  }, [blocks]);
-
-  if (loading) return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-      <Loader2 className="w-8 h-8 animate-spin text-violet-600" />
-    </div>
-  );
-
-  const courseId = unit?.course_id;
+  const waiting = !ready || save.done || (isNewRoute ? !state.loaded || state.lessonId !== null : loading || !state.loaded || state.lessonId !== lessonParam);
+  if (waiting) {
+    return (
+      <div className="min-h-screen bg-slate-50">
+        <div role="status" className="flex justify-center py-24">
+          {loadError ? <p className="text-sm text-red-700">{loadError}</p> : <Loader2 className="h-8 w-8 animate-spin text-primary" aria-label="Carregando" />}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <DndProvider backend={HTML5Backend}>
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center gap-4">
-          <Button variant="ghost" size="sm" asChild>
-            <Link href={courseId ? `/courses/${courseId}` : '/courses'}>
-              <ArrowLeft className="w-4 h-4 mr-2" />Voltar
-            </Link>
-          </Button>
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">
-              Configurar Blocos — {unit?.title}
-            </h1>
-            <p className="text-sm text-slate-500">
-              {blocks.length} bloco{blocks.length !== 1 ? 's' : ''} na sequência
-            </p>
-          </div>
-        </div>
-      </header>
+      <div className="min-h-screen bg-slate-50">
+        <LessonFlowHeader
+          current={2}
+          title={creating ? 'Nova Aula' : state.info.title}
+          subtitle={`${blocks.length} bloco${blocks.length === 1 ? '' : 's'} na sequência`}
+          backTo={backTo}
+          titleAdornment={<InfoTip label="O que são aula e bloco?">{pageTip}</InfoTip>}
+        />
+        {!creating && (
+          <LessonFlowActions
+            readOnly={readOnly}
+            onEdit={startEditing}
+            onCancel={cancelEditing}
+            onSave={save.save}
+            saving={save.saving}
+          />
+        )}
 
-      <main className="max-w-7xl mx-auto px-6 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <main className={`mx-auto px-6 ${creating ? 'py-8' : 'pb-8 pt-4'} ${readOnly ? 'max-w-4xl' : 'max-w-7xl'}`}>
+          <div className="grid gap-6 lg:grid-cols-3">
+            {!readOnly && (
+              <Card className="h-fit lg:sticky lg:top-6">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-1.5">
+                    Adicionar Bloco
+                    <InfoTip label="O que é um bloco?" side="right">{addTip}</InfoTip>
+                  </CardTitle>
+                  <p className="text-sm text-slate-600">Clique para adicionar à sequência</p>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {blockTypeList.map(({ type, label, description, icon: Icon, picker }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleAdd(type)}
+                      className={`w-full rounded-lg border-2 p-4 text-left transition-colors hover:shadow-sm ${picker}`}
+                    >
+                      <span className="flex items-start gap-3">
+                        <Icon className="mt-0.5 h-5 w-5 shrink-0" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-medium">{label}</span>
+                          <span className="mt-1 block text-xs opacity-80">{description}</span>
+                        </span>
+                        <Plus className="h-5 w-5 shrink-0" />
+                      </span>
+                    </button>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
 
-          <div className="lg:col-span-1">
-            <Card className="sticky top-6">
+            <Card className={readOnly ? 'lg:col-span-3' : 'lg:col-span-2'}>
               <CardHeader>
-                <CardTitle className="text-base">Adicionar Bloco</CardTitle>
-                <p className="text-sm text-slate-500">Clique para adicionar à sequência</p>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {BLOCK_TYPES.map(({ type, label, icon: Icon, description, color }) => (
-                  <button
-                    key={type}
-                    onClick={() => handleAddBlock(type)}
-                    className={`w-full p-3 rounded-lg border-2 transition-all ${color} text-left`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <Icon className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm">{label}</p>
-                        <p className="text-xs opacity-75 mt-0.5">{description}</p>
-                      </div>
-                      <Plus className="w-4 h-4 flex-shrink-0 mt-0.5 opacity-60" />
-                    </div>
-                  </button>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="lg:col-span-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>Sequência da Aula</CardTitle>
+                <CardTitle className="flex items-center gap-1.5">
+                  Sequência da Aula
+                  <InfoTip label="Como funciona a sequência?">{sequenceTip}</InfoTip>
+                </CardTitle>
               </CardHeader>
               <CardContent>
                 {blocks.length === 0 ? (
-                  <div className="text-center py-16">
-                    <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                      <Plus className="w-7 h-7 text-slate-400" />
-                    </div>
-                    <h3 className="font-medium text-slate-800 mb-1">Nenhum bloco adicionado</h3>
-                    <p className="text-sm text-slate-500">Use o painel ao lado para montar a sequência pedagógica</p>
+                  <div className="py-14 text-center">
+                    <Plus className="mx-auto mb-4 h-10 w-10 text-slate-300" aria-hidden="true" />
+                    <h2 className="font-medium text-slate-900">Nenhum bloco adicionado</h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                      {readOnly
+                        ? 'Esta aula ainda não tem blocos. Clique em Editar para montar a sequência.'
+                        : 'Use o painel ao lado para montar a sequência pedagógica'}
+                    </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-4">
                     {blocks.map((block, index) => (
                       <DraggableBlock
                         key={block.id}
                         block={block}
                         index={index}
-                        isLast={index === blocks.length - 1}
-                        onMove={handleMove}
-                        onDragEnd={handleDragEnd}
-                        onConfigure={handleConfigure}
-                        onToggle={handleToggle}
-                        onDelete={handleDelete}
+                        total={blocks.length}
+                        readOnly={readOnly}
+                        onMove={flow.moveBlock}
+                        onConfigure={setSelected}
+                        onToggle={flow.toggleBlock}
+                        onDelete={() => setPendingDelete(block)}
                       />
                     ))}
                   </div>
                 )}
               </CardContent>
             </Card>
-
-            <div className="flex justify-between mt-6">
-              <Button variant="outline" asChild>
-                <Link href={courseId ? `/courses/${courseId}` : '/courses'}>Cancelar</Link>
-              </Button>
-              <Button
-                onClick={() => {
-                  const params = addedAnnouncementTypes.size > 0
-                    ? `?newTypes=${[...addedAnnouncementTypes].join(',')}`
-                    : '';
-                  router.push(`/lessons/${lessonId}/review${params}`);
-                }}
-                disabled={blocks.length === 0}
-                className="bg-violet-600 hover:bg-violet-700"
-              >
-                Revisar Aula
-              </Button>
-            </div>
           </div>
-        </div>
-      </main>
 
-      <BlockConfigModal
-        block={selectedBlock}
-        isOpen={isConfigModalOpen}
-        onClose={() => { setIsConfigModalOpen(false); setSelectedBlock(null); }}
-        onSave={handleSaveBlock}
-        allBlocks={blocks}
-        courseId={unit?.course_id}
-      />
-    </div>
+          {save.error && <p role="alert" className="mt-4 text-sm font-medium text-red-700">{save.error}</p>}
+
+          {readOnly ? (
+            <div className="mt-8 flex items-center justify-between">
+              <Button variant="outline" asChild><Link href={lessonLinks.info(lessonId, mode)}><ArrowLeft />Anterior</Link></Button>
+              <Button asChild><Link href={lessonLinks.review(lessonId, mode)}>Próximo<ArrowRight /></Link></Button>
+            </div>
+          ) : (
+            <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex gap-3">
+                {creating && <Button variant="ghost" onClick={cancelCreation}>Cancelar</Button>}
+                <Button variant="outline" asChild><Link href={lessonLinks.info(lessonId, mode)}><ArrowLeft />Anterior</Link></Button>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {pending > 0 && (
+                  <p className="text-sm font-medium text-amber-700">
+                    {pending} bloco{pending === 1 ? '' : 's'} com pendências (você ainda pode revisar)
+                  </p>
+                )}
+                {creating && (
+                  <Button variant="outline" onClick={save.save} disabled={save.saving}>
+                    {save.saving ? 'Criando...' : 'Criar Aula'}
+                  </Button>
+                )}
+                <Button onClick={() => router.push(lessonLinks.review(lessonId, mode))}>Próximo<ArrowRight /></Button>
+              </div>
+            </div>
+          )}
+        </main>
+
+        <BlockConfigModal
+          block={selected}
+          isOpen={!!selected}
+          onClose={() => setSelected(null)}
+          onSave={(updated) => flow.updateBlock(updated)}
+          allBlocks={blocks}
+          courseId={state.courseId}
+          onBeforeDiscordConnect={flow.persistForResume}
+        />
+
+        {state.courseId && (
+          <DiscordRequirementDialog
+            open={discordGateOpen}
+            courseId={state.courseId}
+            resumeKey={resumeKey}
+            onBeforeConnect={flow.persistForResume}
+            onReady={() => { setDiscordGateOpen(false); flow.addBlock('interaction'); }}
+            onClose={() => setDiscordGateOpen(false)}
+          />
+        )}
+
+        <AlertDialog open={!!pendingDelete} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Remover bloco?</AlertDialogTitle>
+              <ModalIllustration name="removerBlocos" />
+              <AlertDialogDescription>
+                O bloco &quot;{pendingDelete?.title}&quot; sai da sequência da aula.
+                {creating ? ' Nada é gravado até você criar a aula.' : ' A remoção só vale quando você salvar; cancelar a edição desfaz.'}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Voltar</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-red-600 text-white hover:bg-red-700"
+                onClick={() => { if (pendingDelete) flow.removeBlock(pendingDelete.id); setPendingDelete(null); }}
+              >
+                Remover
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <ProgressLossDialog conflict={save.conflict} onConfirm={save.confirmConflict} onCancel={save.dismissConflict} />
+      </div>
     </DndProvider>
+  );
+}
+
+export default function ConfigureFlow() {
+  return (
+    <Suspense fallback={null}>
+      <ConfigureFlowInner />
+    </Suspense>
   );
 }
