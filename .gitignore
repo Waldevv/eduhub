@@ -43,3 +43,7 @@ backend/.env
 # Claude Code
 .claude/
 CLAUDE.md
+
+# Arquivos locais
+frontend.zip
+design-originais/
