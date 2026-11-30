@@ -1,6 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { computeRisk, summarize } from '../lib/student-risk';
+import { maxScoreForBlock, validateGrade } from '../lib/grading';
+import { discordChannelUrl } from '../lib/discord-links';
+import { evaluateForStudent, recalculateEvaluationBlocks, type EvaluationResult } from '../lib/evaluation';
+import { getBlockAttendance, setManualAttendance } from '../lib/attendance';
 
 const router = Router();
 router.use(authMiddleware);
@@ -37,11 +42,20 @@ router.get('/units/:unitId/progress', async (req: Request, res: Response) => {
     const unit = await prisma.unidade.findUnique({
       where: { id: req.params.unitId },
       include: {
-        course: { select: { id: true, title: true, teacher_id: true } },
+        course: {
+          select: {
+            id: true, title: true, teacher_id: true,
+            discord_server: { select: { discord_guild_id: true, discord_invite_url: true, is_active: true } },
+          },
+        },
         blocks: {
           where: { status: { not: 'disabled' } },
           orderBy: { sequence_order: 'asc' },
-          select: { id: true, title: true, block_type: true, sequence_order: true },
+          select: {
+            id: true, title: true, block_type: true, sequence_order: true, is_required: true,
+            interaction: { select: { interaction_type: true, channel: { select: { discord_channel_id: true } } } },
+            consolidation: { select: { consolidation_type: true, channel: { select: { discord_channel_id: true } } } },
+          },
         },
       },
     });
@@ -82,21 +96,55 @@ router.get('/units/:unitId/progress', async (req: Request, res: Response) => {
         block_completions[b.id] = progressMap.get(b.id)?.is_completed ?? false;
       }
 
+      const status = calcStatus(records.length, isComplete, progress, lastAccess);
       return {
         ...e.student,
         completed_blocks: completedCount,
         countable_blocks: total,
         progress,
-        status: calcStatus(records.length, isComplete, progress, lastAccess),
+        status,
+        risk: computeRisk({ status, progress, lastAccess }),
         last_access: lastAccess?.toISOString() ?? null,
         block_completions,
       };
     });
 
+    // filtro opcional no servidor: ?status=completed|in_progress|not_started|at_risk (at_risk = critério de risco)
+    const wanted = typeof req.query.status === 'string' ? req.query.status : '';
+    const visible = !wanted ? students : students.filter((s) => (wanted === 'at_risk' ? s.risk.is_at_risk : s.status === wanted));
+
+    // Discord: link direto do canal de cada bloco e convite do servidor (quando existem)
+    const server = unit.course.discord_server?.is_active ? unit.course.discord_server : null;
+    const channelUrl = (channelId?: string | null) => (server && channelId ? discordChannelUrl(server.discord_guild_id, channelId) : null);
+
+    const blocksOut = unit.blocks.map((b, index) => {
+      const accessed = allProgress.filter((p) => p.block_id === b.id).length;
+      const completed = allProgress.filter((p) => p.block_id === b.id && p.is_completed).length;
+      return {
+        id: b.id,
+        title: b.title,
+        block_type: b.block_type,
+        sequence_order: b.sequence_order,
+        is_required: b.is_required,
+        students_accessed: accessed,
+        students_completed: completed,
+        // o estudante só chega ao bloco depois de concluir os blocos obrigatórios anteriores
+        requires: unit.blocks.slice(0, index).filter((prev) => prev.is_required).map((prev) => prev.title),
+        discord_url: channelUrl(b.interaction?.channel?.discord_channel_id ?? b.consolidation?.channel?.discord_channel_id),
+        // encontros de voz (interação por voz e revisão guiada) têm lista de presença
+        has_attendance: b.interaction?.interaction_type === 'voice' || b.consolidation?.consolidation_type === 'guided_stage',
+      };
+    });
+
     res.json({
-      unit: { id: unit.id, title: unit.title, course_id: unit.course_id },
-      blocks: unit.blocks,
-      students,
+      unit: { id: unit.id, title: unit.title, course_id: unit.course_id, status: unit.status, is_published: unit.is_published },
+      course: { id: unit.course.id, title: unit.course.title },
+      discord: server
+        ? { server_url: discordChannelUrl(server.discord_guild_id), invite_url: server.discord_invite_url }
+        : null,
+      blocks: blocksOut,
+      students: visible,
+      summary: summarize(students),
     });
   } catch (e) {
     console.error(e);
@@ -200,9 +248,14 @@ router.get('/units/:unitId/students/:studentId', async (req: Request, res: Respo
       }
 
       let evaluation_type: string | null = null;
+      let evaluation_result: EvaluationResult | null = null;
+      let evaluation_blocks: string[] = [];
       if (block.block_type === 'evaluation') {
         const cfg = (block.config_json as Record<string, unknown>) ?? {};
         evaluation_type = (cfg.evaluationType as string) ?? 'simple_average';
+        evaluation_blocks = Array.isArray(cfg.selectedBlocks) ? (cfg.selectedBlocks as string[]) : [];
+        // nota final com as mesmas regras (blocos escolhidos, pesos, fórmula) usadas para aprovar
+        evaluation_result = await evaluateForStudent(prisma, block, student.id);
       }
 
       let submission: {
@@ -266,13 +319,16 @@ router.get('/units/:unitId/students/:studentId', async (req: Request, res: Respo
         interaction_info,
         consolidation_type,
         evaluation_type,
+        evaluation_result,
+        evaluation_blocks,
         submission,
       };
     }));
 
     res.json({
       student,
-      unit: { id: unit.id, title: unit.title },
+      unit: { id: unit.id, title: unit.title, course_id: unit.course.id },
+      course: { id: unit.course.id, title: unit.course.title },
       progress,
       completed_blocks: completedCount,
       countable_blocks: total,
@@ -290,9 +346,6 @@ router.get('/units/:unitId/students/:studentId', async (req: Request, res: Respo
 
 router.post('/submissions/:id/grade', async (req: Request, res: Response) => {
   const teacherId = (req as AuthRequest).user!.id;
-  const { score, feedback_text, is_approved } = req.body as {
-    score: number; feedback_text?: string; is_approved: boolean;
-  };
 
   try {
     const submission = await prisma.submissao.findUnique({
@@ -309,27 +362,41 @@ router.post('/submissions/:id/grade', async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Not authorized' });
     }
 
-    await prisma.submissao.update({
-      where: { id: submission.id },
-      data: { score, feedback_text: feedback_text ?? null, is_approved, graded_by: teacherId, graded_at: new Date() },
+    const grade = validateGrade(req.body ?? {}, await maxScoreForBlock(prisma, submission.activity_block.block.id));
+    if (typeof grade === 'string') return res.status(400).json({ code: 'invalid_grade', error: grade });
+    const { score, feedback_text, is_approved } = grade;
+    const blockId = submission.activity_block.block.id;
+
+    // nota, feedback e status do bloco mudam juntos (ou nenhum muda)
+    await prisma.$transaction(async (tx) => {
+      await tx.submissao.update({
+        where: { id: submission.id },
+        data: { score, feedback_text, is_approved, graded_by: teacherId, graded_at: new Date() },
+      });
+
+      await tx.progressoBloco.upsert({
+        where: { block_id_student_id: { block_id: blockId, student_id: submission.student_id } },
+        update: is_approved
+          ? { is_completed: true, is_approved: true, status: 'completed', completed_at: new Date() }
+          // reprovada: o bloco volta a ficar pendente para o estudante reenviar
+          : { is_completed: false, is_approved: false, status: 'in_progress', completed_at: null },
+        create: is_approved
+          ? {
+              block_id: blockId, student_id: submission.student_id,
+              status: 'completed', is_completed: true, is_approved: true,
+              started_at: submission.submitted_at, completed_at: new Date(),
+            }
+          : {
+              block_id: blockId, student_id: submission.student_id,
+              status: 'in_progress', is_completed: false, is_approved: false,
+              started_at: submission.submitted_at,
+            },
+      });
     });
 
-    if (is_approved) {
-      await prisma.progressoBloco.upsert({
-        where: { block_id_student_id: { block_id: submission.activity_block.block.id, student_id: submission.student_id } },
-        update: { is_completed: true, is_approved: true, status: 'completed', completed_at: new Date() },
-        create: {
-          block_id: submission.activity_block.block.id,
-          student_id: submission.student_id,
-          status: 'completed', is_completed: true, is_approved: true,
-          started_at: submission.submitted_at, completed_at: new Date(),
-        },
-      });
-    }
+    await recalculateEvaluationBlocks(prisma, submission.activity_block.block.unit_id, submission.student_id);
 
-    await recalculateEvaluationBlocks(submission.activity_block.block.unit_id, submission.student_id);
-
-    res.json({ ok: true });
+    res.json({ ok: true, status: is_approved ? 'completed' : 'in_progress', is_approved, score });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Failed to grade submission' });
@@ -338,11 +405,8 @@ router.post('/submissions/:id/grade', async (req: Request, res: Response) => {
 
 router.post('/blocks/:blockId/students/:studentId/grade', async (req: Request, res: Response) => {
   const teacherId = (req as AuthRequest).user!.id;
-  const score = Number(req.body.score);
   const blockId = String(req.params.blockId);
   const studentId = String(req.params.studentId);
-
-  if (isNaN(score)) return res.status(400).json({ error: 'Invalid score' });
 
   try {
     const block = await prisma.bloco.findUnique({ where: { id: blockId } });
@@ -355,6 +419,15 @@ router.post('/blocks/:blockId/students/:studentId/grade', async (req: Request, r
     if (!unit || unit.course.teacher_id !== teacherId) {
       return res.status(403).json({ error: 'Not authorized' });
     }
+
+    const enrolled = await prisma.matricula.findUnique({
+      where: { course_id_student_id: { course_id: unit.course_id, student_id: studentId } },
+    });
+    if (!enrolled) return res.status(404).json({ error: 'Student not enrolled in this course' });
+
+    const grade = validateGrade({ score: req.body.score }, await maxScoreForBlock(prisma, blockId), false);
+    if (typeof grade === 'string') return res.status(400).json({ code: 'invalid_grade', error: grade });
+    const score = grade.score;
 
     const activityBlock = await prisma.blocoAtividade.upsert({
       where: { block_id: blockId },
@@ -387,6 +460,8 @@ router.post('/blocks/:blockId/students/:studentId/grade', async (req: Request, r
         started_at: new Date(), completed_at: new Date(),
       },
     });
+
+    await recalculateEvaluationBlocks(prisma, block.unit_id, studentId);
 
     res.json({ ok: true });
   } catch (e: any) {
@@ -496,85 +571,70 @@ router.get('/courses/:courseId/students-progress', async (req: Request, res: Res
         unit_statuses,
         overall_progress: overallProgress,
         overall_status: overallStatus,
+        risk: computeRisk({ status: overallStatus, progress: overallProgress, lastAccess: overallLastAccess }),
         last_access: overallLastAccess?.toISOString() ?? null,
       };
     });
 
-    res.json({ course: { id: course.id, title: course.title }, units, students });
+    res.json({
+      course: { id: course.id, title: course.title },
+      units,
+      students,
+      summary: summarize(students.map((s) => ({ status: s.overall_status, risk: s.risk }))),
+    });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Failed to fetch course students progress' });
   }
 });
 
-async function recalculateEvaluationBlocks(unitId: string, studentId: string): Promise<void> {
-  const evalBlocks = await prisma.bloco.findMany({
-    where: { unit_id: unitId, block_type: 'evaluation', status: { not: 'disabled' } },
+
+async function assertTeacherOfBlock(blockId: string, teacherId: string): Promise<'ok' | 'not_found' | 'forbidden'> {
+  const block = await prisma.bloco.findUnique({
+    where: { id: blockId },
+    select: { unit: { select: { course: { select: { teacher_id: true } } } } },
   });
-
-  for (const evalBlock of evalBlocks) {
-    const cfg = (evalBlock.config_json as Record<string, unknown>) ?? {};
-    const selectedBlockIds = (cfg.selectedBlocks as string[] | undefined) ?? [];
-    if (selectedBlockIds.length === 0) continue;
-
-    const sourceBlocks = await prisma.bloco.findMany({
-      where: { id: { in: selectedBlockIds } },
-      include: { activity: true },
-    });
-
-    const requiresTeacher = sourceBlocks.some(b => {
-      const at = (b.activity as any)?.activity_type;
-      return at && at !== 'quiz';
-    });
-
-    const progressRecords = await prisma.progressoBloco.findMany({
-      where: { student_id: studentId, block_id: { in: selectedBlockIds } },
-    });
-    const progressMap = new Map(progressRecords.map(p => [p.block_id, p]));
-
-    const allCompleted = selectedBlockIds.every(id => progressMap.get(id)?.is_completed);
-    if (!allCompleted) continue;
-
-    const scores: number[] = [];
-    let totalScorePossible = 0;
-
-    for (const b of sourceBlocks) {
-      if (!b.activity) continue;
-      const sub = await prisma.submissao.findFirst({
-        where: { activity_block_id: b.activity.id, student_id: studentId },
-        orderBy: { submitted_at: 'desc' },
-      });
-      const score = sub?.score != null ? Number(sub.score) : 0;
-      const weight = typeof cfg.weights === 'object' && cfg.weights
-        ? Number((cfg.weights as Record<string, number>)[b.id] ?? 1)
-        : 1;
-      scores.push(score * weight);
-      totalScorePossible += weight * (sub ? 100 : 0); // approximate
-    }
-
-    const evaluationType = cfg.evaluationType as string ?? 'simple_average';
-    let finalScore = 0;
-    if (evaluationType === 'simple_average' && scores.length > 0) {
-      finalScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-    } else if (evaluationType === 'weighted_average' && scores.length > 0) {
-      finalScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-    } else if (evaluationType === 'sum') {
-      finalScore = scores.reduce((a, b) => a + b, 0);
-    }
-
-    const passingScore = typeof cfg.passingScore === 'number' ? cfg.passingScore : 60;
-    const passed = finalScore >= passingScore;
-
-    await prisma.progressoBloco.upsert({
-      where: { block_id_student_id: { block_id: evalBlock.id, student_id: studentId } },
-      update: { is_completed: true, is_approved: passed, status: 'completed', completed_at: new Date() },
-      create: {
-        block_id: evalBlock.id, student_id: studentId,
-        status: 'completed', is_completed: true, is_approved: passed,
-        started_at: new Date(), completed_at: new Date(),
-      },
-    });
-  }
+  if (!block) return 'not_found';
+  return block.unit.course.teacher_id === teacherId ? 'ok' : 'forbidden';
 }
+
+router.get('/blocks/:blockId/attendance', async (req: Request, res: Response) => {
+  const teacherId = (req as AuthRequest).user!.id;
+  const blockId = String(req.params.blockId);
+  try {
+    const access = await assertTeacherOfBlock(blockId, teacherId);
+    if (access === 'not_found') return res.status(404).json({ error: 'Block not found' });
+    if (access === 'forbidden') return res.status(403).json({ error: 'Not authorized' });
+    res.json(await getBlockAttendance(prisma, blockId));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to fetch attendance' });
+  }
+});
+
+router.put('/blocks/:blockId/attendance/:studentId', async (req: Request, res: Response) => {
+  const teacherId = (req as AuthRequest).user!.id;
+  const blockId = String(req.params.blockId);
+  const studentId = String(req.params.studentId);
+  const { status } = (req.body ?? {}) as { status?: unknown };
+  if (status !== 'present' && status !== 'absent' && status !== null) {
+    return res.status(400).json({ code: 'invalid_status', error: 'Use "present", "absent" ou null.' });
+  }
+  try {
+    const access = await assertTeacherOfBlock(blockId, teacherId);
+    if (access === 'not_found') return res.status(404).json({ error: 'Block not found' });
+    if (access === 'forbidden') return res.status(403).json({ error: 'Not authorized' });
+
+    const attendance = await getBlockAttendance(prisma, blockId);
+    if (!attendance?.supported) return res.status(400).json({ code: 'no_attendance', error: 'Este bloco não tem presença.' });
+    if (!attendance.rows.some((r) => r.student_id === studentId)) return res.status(404).json({ error: 'Student not enrolled in this course' });
+
+    await setManualAttendance(prisma, blockId, studentId, status);
+    res.json(await getBlockAttendance(prisma, blockId));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Failed to update attendance' });
+  }
+});
 
 export default router;

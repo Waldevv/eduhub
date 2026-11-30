@@ -14,10 +14,23 @@ import {
   createAnnouncementChannel,
   sendAnnouncementMessage,
   syncUnitDiscordAccess,
+  isBotReady,
   syncCourseCategoryAccess,
   createPermanentInvite,
+  findChannelsInCategory,
+  setChannelOrder,
+  getChannelParentId,
+  deleteDiscordChannel,
+  removeMemberOverwrite,
 } from '../lib/discord-bot';
-import { authMiddleware } from '../middleware/auth';
+import { planCourseRevoke, revokeCourseDiscordAccess, planChannelCleanup, deleteCourseChannels } from '../lib/discord-access';
+import { unlinkImpact, demoteDiscordLessons } from '../lib/discord-usage';
+import { SyncError, syncCourseDiscord } from '../lib/discord-sync';
+import { publishLessonChannels } from '../lib/lesson-publisher';
+import { discordOps } from '../lib/discord-ops';
+import { getPublishJob, startPublishJob } from '../lib/publish-jobs';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { ownsCourse, ownsUnit, requireTeacher } from '../middleware/ownership';
 
 const router = Router();
 
@@ -63,7 +76,7 @@ router.get('/user-guilds', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/bot-status/:guildId', async (req: Request, res: Response) => {
+router.get('/bot-status/:guildId', requireTeacher, async (req: Request, res: Response) => {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) return res.json({ inGuild: false, hasCommunity: false });
   try {
@@ -76,7 +89,7 @@ router.get('/bot-status/:guildId', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/channels/:guildId', async (req: Request, res: Response) => {
+router.get('/channels/:guildId', requireTeacher, async (req: Request, res: Response) => {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) return res.json([]);
   try {
@@ -89,12 +102,13 @@ router.get('/channels/:guildId', async (req: Request, res: Response) => {
   }
 });
 
-const ANNOUNCEMENT_BLOCK_TYPES = ['content', 'activity'];
-
-router.post('/publish-lesson/:unitId', async (req: Request, res: Response) => {
+// A publicação roda em segundo plano (lib/publish-jobs.ts): a rota valida, inicia e responde 202; a tela consulta o andamento.
+// Uma publicação por aula de cada vez evita canais duplicados (ex.: clique duplo).
+router.post('/publish-lesson/:unitId', ownsUnit('unitId'), async (req: Request, res: Response) => {
+  const unitId = req.params.unitId as string;
   try {
     const unit = await prisma.unidade.findUnique({
-      where: { id: req.params.unitId },
+      where: { id: unitId },
       include: {
         course: { include: { discord_server: true } },
         blocks: { include: { interaction: { include: { channel: true } }, consolidation: { include: { channel: true } } } },
@@ -105,204 +119,48 @@ router.post('/publish-lesson/:unitId', async (req: Request, res: Response) => {
     if (!unit) return res.status(404).json({ error: 'Unit not found' });
     if (!unit.course.discord_server) return res.status(400).json({ error: 'No Discord server linked to this course' });
 
-    const guildId = unit.course.discord_server.discord_guild_id;
-    const serverId = unit.course.discord_server.id;
+    const newBlockTypes = req.body?.newBlockTypes ?? [];
+    const started = startPublishJob(unitId, async () => {
+      const { created, errors, skipped, channels, failures } = await publishLessonChannels({
+        prisma,
+        ops: discordOps,
+        unit,
+        newBlockTypes,
+      });
 
-    const interactionBlocks = unit.blocks.filter((b) => b.block_type === 'interaction');
-    const announcementBlockTypes = [...new Set(
-      unit.blocks.filter((b) => ANNOUNCEMENT_BLOCK_TYPES.includes(b.block_type)).map((b) => b.block_type)
-    )];
+      if (skipped) return { httpStatus: 200, body: { ok: true, created: 0, channels: [], failures: [] } };
 
-    const hasAnythingToDo = interactionBlocks.some((b) => {
-      const cfg = b.config_json as any;
-      return cfg?.channelSource === 'new' && !b.interaction?.channel_id;
-    }) || announcementBlockTypes.length > 0 || unit.blocks.some((b) => {
-      const cfg = b.config_json as any;
-      return b.block_type === 'consolidation' && cfg?.consolidationType === 'guided_stage' && !(b as any).consolidation?.channel_id;
+      syncUnitDiscordAccess(unitId).catch((err: any) =>
+        console.error('[publish-lesson] syncUnitDiscordAccess failed:', err?.message ?? err)
+      );
+      syncCourseCategoryAccess(unitId).catch((err: any) =>
+        console.error('[publish-lesson] syncCourseCategoryAccess failed:', err?.message ?? err)
+      );
+
+      if (errors.length > 0) {
+        // o que foi criado fica registrado; republicar tenta só o que faltou
+        console.error('publish-lesson partial failure:', errors);
+        return { httpStatus: 500, body: { error: errors[0], created, failed: errors.length, channels, failures } };
+      }
+      return { httpStatus: 200, body: { ok: true, created, channels, failures: [] } };
     });
 
-    if (!hasAnythingToDo) return res.json({ ok: true, created: 0 });
-
-    let categoryId: string | null = (unit as any).discord_category_id ?? null;
-
-    if (!categoryId) {
-      const existingChannel = unit.blocks.find((b) => b.interaction?.channel?.discord_channel_id);
-      if (existingChannel) {
-        try {
-          const ch = await discordClient.channels.fetch(existingChannel.interaction!.channel!.discord_channel_id) as any;
-          categoryId = ch?.parentId ?? null;
-        } catch {}
-      }
-      if (!categoryId && unit.announcement_channels.length > 0) {
-        try {
-          const ch = await discordClient.channels.fetch(unit.announcement_channels[0].discord_channel_id) as any;
-          categoryId = ch?.parentId ?? null;
-        } catch {}
-      }
-    }
-
-    if (!categoryId) {
-      categoryId = await createLessonCategory(guildId, `📂 | ${unit.title}`);
-      await prisma.unidade.update({ where: { id: unit.id }, data: { discord_category_id: categoryId } as any });
-    }
-
-    let created = 0;
-
-    for (const block of interactionBlocks) {
-      if (block.interaction?.channel_id) continue;
-      const cfg = block.config_json as any;
-      if (!cfg?.interactionType) continue;
-
-      let discordChannelId: string;
-      const channelName = cfg.channelName || block.title;
-
-      if (cfg.channelSource === 'existing' && cfg.existingChannelId) {
-        discordChannelId = cfg.existingChannelId;
-        if (cfg.interactionType === 'thread') {
-          await createThreadInChannel(discordChannelId, channelName, cfg.initialMessage, cfg.topicName);
-        }
-        if (cfg.interactionType === 'forum') {
-          try { await createForumWelcomePost(discordChannelId); } catch {}
-        }
-      } else {
-        switch (cfg.interactionType) {
-          case 'forum':
-            discordChannelId = await createDiscordForumChannel(guildId, categoryId, channelName);
-            break;
-          case 'voice':
-            discordChannelId = await createDiscordVoiceChannel(guildId, categoryId, channelName, cfg.callType === 'stage');
-            if (cfg.scheduledAt) {
-              try {
-                await createDiscordScheduledEvent(guildId, discordChannelId, channelName, new Date(cfg.scheduledAt), cfg.eventDescription);
-              } catch (err: any) {
-                console.warn('[voice] scheduled event creation failed:', err?.message ?? err);
-              }
-            }
-            break;
-          case 'thread':
-            discordChannelId = await createDiscordThreadChannel(guildId, categoryId, channelName, cfg.initialMessage, cfg.topicName);
-            break;
-          default:
-            discordChannelId = await createDiscordTextChannel(guildId, categoryId, channelName);
-        }
-      }
-
-      const canal = await prisma.canalDiscord.create({
-        data: {
-          server_id: serverId,
-          discord_channel_id: discordChannelId,
-          name: channelName,
-          channel_type: cfg.interactionType,
-          created_by_platform: cfg.channelSource !== 'existing',
-          is_active: true,
-        },
-      });
-
-      await prisma.blocoInteracao.upsert({
-        where: { block_id: block.id },
-        update: {
-          channel_id: canal.id,
-          interaction_type: cfg.interactionType,
-          completion_criteria: cfg.completionCriteria || 'access',
-          title: channelName,
-          initial_message: cfg.initialMessage || null,
-          scheduled_at: cfg.scheduledAt ? new Date(cfg.scheduledAt) : null,
-        },
-        create: {
-          block_id: block.id,
-          interaction_type: cfg.interactionType,
-          completion_criteria: cfg.completionCriteria || 'access',
-          title: channelName,
-          initial_message: cfg.initialMessage || null,
-          scheduled_at: cfg.scheduledAt ? new Date(cfg.scheduledAt) : null,
-          channel_id: canal.id,
-        },
-      });
-
-      created++;
-    }
-
-    const consolidationBlocks = unit.blocks.filter((b) => b.block_type === 'consolidation');
-    for (const block of consolidationBlocks) {
-      const cfg = block.config_json as any;
-      if (cfg?.consolidationType !== 'guided_stage') continue;
-      if ((block as any).consolidation?.channel_id) continue;
-
-      const channelName = cfg.channelName || block.title;
-      const discordChannelId = await createDiscordVoiceChannel(guildId, categoryId, channelName, cfg.callType === 'stage');
-      if (cfg.scheduledAt) {
-        try {
-          await createDiscordScheduledEvent(guildId, discordChannelId, channelName, new Date(cfg.scheduledAt), cfg.eventDescription);
-        } catch (err: any) {
-          console.warn('[consolidation] scheduled event failed:', err?.message ?? err);
-        }
-      }
-
-      const canal = await prisma.canalDiscord.create({
-        data: {
-          server_id: serverId,
-          discord_channel_id: discordChannelId,
-          name: channelName,
-          channel_type: cfg.callType === 'stage' ? 'stage' : 'voice',
-          created_by_platform: true,
-          is_active: true,
-        },
-      });
-
-      await prisma.blocoConsolidacao.upsert({
-        where: { block_id: block.id },
-        update: { channel_id: canal.id, consolidation_type: 'guided_stage', scheduled_at: cfg.scheduledAt ? new Date(cfg.scheduledAt) : null },
-        create: { block_id: block.id, consolidation_type: 'guided_stage', scheduled_at: cfg.scheduledAt ? new Date(cfg.scheduledAt) : null, channel_id: canal.id },
-      });
-
-      created++;
-    }
-
-    const newBlockTypes: string[] = req.body?.newBlockTypes ?? [];
-    const existingAnnouncementTypes = new Set(unit.announcement_channels.map((c) => (c as any).block_type_group));
-
-    for (const blockType of announcementBlockTypes) {
-      const isUpdate = existingAnnouncementTypes.has(blockType);
-
-      if (!isUpdate) {
-        const discordChannelId = await createAnnouncementChannel(guildId, categoryId, blockType);
-        await prisma.canalDiscord.create({
-          data: {
-            server_id: serverId,
-            discord_channel_id: discordChannelId,
-            name: blockType,
-            channel_type: 'announcement',
-            created_by_platform: true,
-            is_active: true,
-            unit_id: unit.id,
-            block_type_group: blockType,
-          } as any,
-        });
-        await sendAnnouncementMessage(discordChannelId, blockType, false);
-        created++;
-      } else if (newBlockTypes.includes(blockType)) {
-        const existing = unit.announcement_channels.find((c) => (c as any).block_type_group === blockType);
-        if (existing) {
-          await sendAnnouncementMessage(existing.discord_channel_id, blockType, true);
-        }
-      }
-    }
-
-    syncUnitDiscordAccess(req.params.unitId).catch((err: any) =>
-      console.error('[publish-lesson] syncUnitDiscordAccess failed:', err?.message ?? err)
-    );
-    syncCourseCategoryAccess(req.params.unitId).catch((err: any) =>
-      console.error('[publish-lesson] syncCourseCategoryAccess failed:', err?.message ?? err)
-    );
-
-    res.json({ ok: true, created });
+    if (!started) return res.status(409).json({ error: 'A publicação desta aula já está em andamento' });
+    res.status(202).json({ status: 'running' });
   } catch (err: any) {
     console.error('publish-lesson error:', err);
     res.status(500).json({ error: err.message ?? 'Failed to publish lesson channels' });
   }
 });
 
-router.get('/server/:courseId', async (req: Request, res: Response) => {
+// Andamento da publicação: running | done (com o resultado) | idle (nenhuma publicação recente conhecida)
+router.get('/publish-lesson/:unitId/status', ownsUnit('unitId'), (req: Request, res: Response) => {
+  const job = getPublishJob(req.params.unitId as string);
+  if (!job) return res.json({ status: 'idle' });
+  res.json({ status: job.status, httpStatus: job.httpStatus, body: job.body });
+});
+
+router.get('/server/:courseId', ownsCourse('courseId'), async (req: Request, res: Response) => {
   try {
     const server = await prisma.servidorDiscord.findUnique({
       where: { course_id: req.params.courseId },
@@ -315,14 +173,34 @@ router.get('/server/:courseId', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/server/:courseId/regenerate-invite', async (req: Request, res: Response) => {
+// Sincronização manual do acesso dos estudantes aos canais (o mesmo que o /sync do bot, com resultado)
+router.post('/server/:courseId/sync', async (req: Request, res: Response) => {
+  try {
+    const course = await prisma.curso.findUnique({ where: { id: req.params.courseId }, select: { teacher_id: true } });
+    if (!course) return res.status(404).json({ error: 'Course not found' });
+    if (course.teacher_id !== (req as AuthRequest).user!.id) return res.status(403).json({ error: 'Forbidden' });
+
+    res.json(await syncCourseDiscord(prisma, req.params.courseId as string, {
+      isReady: isBotReady,
+      syncUnit: (unitId) => syncUnitDiscordAccess(unitId),
+      syncCategory: (unitId) => syncCourseCategoryAccess(unitId),
+    }));
+  } catch (err) {
+    if (err instanceof SyncError) return res.status(err.status).json({ code: err.code, error: err.message });
+    console.error(err);
+    res.status(500).json({ error: 'Failed to sync Discord access' });
+  }
+});
+
+router.post('/server/:courseId/regenerate-invite', ownsCourse('courseId'), async (req: Request, res: Response) => {
   try {
     const server = await prisma.servidorDiscord.findUnique({
       where: { course_id: req.params.courseId },
     });
     if (!server) return res.status(404).json({ error: 'No server linked' });
 
-    const discord_invite_url = await createPermanentInvite(server.discord_guild_id);
+    // regerar tem de gerar um link diferente do atual
+    const discord_invite_url = await createPermanentInvite(server.discord_guild_id, { unique: true });
     await prisma.servidorDiscord.update({
       where: { course_id: req.params.courseId },
       data: { discord_invite_url },
@@ -333,7 +211,7 @@ router.post('/server/:courseId/regenerate-invite', async (req: Request, res: Res
   }
 });
 
-router.post('/server', async (req: Request, res: Response) => {
+router.post('/server', ownsCourse('course_id', { from: 'body' }), async (req: Request, res: Response) => {
   const { course_id, discord_guild_id, server_name } = req.body;
   const teacher_id = (req as any).user?.id;
   if (!course_id || !teacher_id || !discord_guild_id || !server_name) {
@@ -358,9 +236,33 @@ router.post('/server', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/server/:courseId', async (req: Request, res: Response) => {
+router.get('/server/:courseId/unlink-impact', ownsCourse('courseId'), async (req: Request, res: Response) => {
   try {
-    await prisma.servidorDiscord.delete({ where: { course_id: req.params.courseId } });
+    res.json(await unlinkImpact(prisma, req.params.courseId as string));
+  } catch {
+    res.status(500).json({ error: 'Failed to compute impact' });
+  }
+});
+
+router.delete('/server/:courseId', ownsCourse('courseId'), async (req: Request, res: Response) => {
+  const courseId = req.params.courseId as string;
+  try {
+    // os acessos dos estudantes são lidos antes: depois de apagar o servidor os canais somem do banco
+    const plan = await planCourseRevoke(prisma, courseId);
+    // opcional: apagar também, no servidor, o que a plataforma criou (canais e categorias das aulas)
+    const cleanup = req.query.delete_channels === 'true' ? await planChannelCleanup(prisma, courseId) : null;
+    await prisma.$transaction(async (tx) => {
+      await tx.servidorDiscord.delete({ where: { course_id: courseId } });
+      // aulas com blocos do Discord voltam a rascunho; as categorias eram do servidor antigo
+      await demoteDiscordLessons(tx, courseId);
+    });
+    // o que será apagado não precisa de revogação de acesso
+    const deletedIds = new Set([...(cleanup?.channelIds ?? []), ...(cleanup?.categoryIds ?? [])]);
+    plan.targets = plan.targets.filter((id) => !deletedIds.has(id));
+    (async () => {
+      if (cleanup) await deleteCourseChannels(cleanup, { isReady: isBotReady, deleteChannel: deleteDiscordChannel });
+      await revokeCourseDiscordAccess(plan, { isReady: isBotReady, removeOverwrite: removeMemberOverwrite });
+    })().catch((err) => console.warn('[unlink] limpeza no Discord falhou:', err?.message ?? err));
     res.status(204).send();
   } catch {
     res.status(500).json({ error: 'Failed to unlink server' });

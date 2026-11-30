@@ -1,4 +1,7 @@
 import { Client, GatewayIntentBits, TextChannel, ChannelType, PermissionFlagsBits, Events, REST, Routes, SlashCommandBuilder, GuildScheduledEventEntityType, GuildScheduledEventPrivacyLevel } from 'discord.js';
+import { announcementText } from './discord-links';
+import { syncCourseDiscord } from './discord-sync';
+import { isWithinEventWindow, joinWindowMinutes, recordJoin, recordLeave } from './attendance';
 import { join } from 'path';
 import { readFileSync } from 'fs';
 import { prisma } from './prisma';
@@ -12,6 +15,7 @@ const client = new Client({
 });
 
 let ready = false;
+export const isBotReady = () => ready;
 
 interface InteractionBlockInfo {
   blockId: string;
@@ -157,6 +161,13 @@ export async function syncUnitDiscordAccess(unitId: string, studentId?: string):
   } catch (err: any) {
     console.error('[bot] syncUnitDiscordAccess error:', err?.message ?? err);
   }
+}
+
+/** Tira a permissão individual de um membro em um canal ou categoria (não faz nada se ele não tinha). */
+export async function removeMemberOverwrite(channelId: string, discordId: string): Promise<void> {
+  const channel = await client.channels.fetch(channelId) as any;
+  if (!channel?.permissionOverwrites) return;
+  if (channel.permissionOverwrites.cache.get(discordId)) await channel.permissionOverwrites.delete(discordId);
 }
 
 export async function syncCourseCategoryAccess(unitId: string, studentId?: string): Promise<void> {
@@ -373,23 +384,29 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
+async function handleVoiceLeave(channelId: string, discordId: string): Promise<void> {
+  const info = await resolveBlockInfo(channelId);
+  if (!info || info.interactionType !== 'voice') return;
+  const student = await prisma.usuario.findUnique({ where: { discord_id: discordId }, select: { id: true } });
+  if (student) await recordLeave(prisma, info.blockId, student.id);
+}
+
 client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+  // saiu do canal (ou trocou de canal): fecha a sessão de presença
+  if (oldState.channelId && oldState.channelId !== newState.channelId && oldState.member?.user && !oldState.member.user.bot) {
+    handleVoiceLeave(oldState.channelId, oldState.member.user.id).catch((err) =>
+      console.error('[bot] Error recording voice leave:', err?.message ?? err));
+  }
   if (oldState.channelId || !newState.channelId) return;
 
   const blockInfo = await resolveBlockInfo(newState.channelId);
   if (!blockInfo || blockInfo.interactionType !== 'voice') return;
 
-  if (blockInfo.scheduledAt) {
-    const now = new Date();
-    const s = blockInfo.scheduledAt;
-    const sameDay =
-      now.getUTCFullYear() === s.getUTCFullYear() &&
-      now.getUTCMonth() === s.getUTCMonth() &&
-      now.getUTCDate() === s.getUTCDate();
-    if (!sameDay) {
-      console.log(`[bot] Voice join ignored — not the scheduled day (scheduled: ${s.toISOString()}, now: ${now.toISOString()})`);
-      return;
-    }
+  // lê a configuração na hora: o professor pode ter mudado a janela depois que o bot guardou o canal em cache
+  const blockRow = await prisma.bloco.findUnique({ where: { id: blockInfo.blockId }, select: { config_json: true } });
+  if (!isWithinEventWindow(new Date(), blockInfo.scheduledAt, joinWindowMinutes(blockRow?.config_json))) {
+    console.log(`[bot] Voice join ignored — outside the event window (scheduled: ${blockInfo.scheduledAt?.toISOString()})`);
+    return;
   }
 
   const discordId = newState.member?.user?.id;
@@ -407,6 +424,7 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
       return;
     }
 
+    await recordJoin(prisma, blockInfo.blockId, student.id);
     await completeInteractionBlock(student.id, blockInfo.blockId);
     console.log(`[bot] ✅ Voice block ${blockInfo.blockId} completed by student ${student.id}`);
   } catch (err: any) {
@@ -462,12 +480,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
       return;
     }
 
-    for (const unit of units) {
-      await syncUnitDiscordAccess(unit.id);
-    }
-    if (units.length > 0) {
-      await syncCourseCategoryAccess(units[0].id);
-    }
+    await syncCourseDiscord(prisma, server.course_id, {
+      isReady: () => true,
+      syncUnit: (unitId) => syncUnitDiscordAccess(unitId),
+      syncCategory: (unitId) => syncCourseCategoryAccess(unitId),
+    });
 
     const n = units.length;
     await interaction.editReply(`✅ Sincronização concluída! ${n} aula${n !== 1 ? 's' : ''} sincronizada${n !== 1 ? 's' : ''}.`);
@@ -475,6 +492,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
     console.error('[bot] /sync error:', err?.message ?? err);
     await interaction.editReply('❌ Ocorreu um erro durante a sincronização. Tente novamente.');
   }
+});
+
+// Sem listener de 'error' o discord.js lança a exceção e derruba o processo (e com ele a API)
+client.on(Events.Error, (err) => {
+  console.error('[bot] client error:', err.message);
+});
+client.on(Events.ShardError, (err) => {
+  console.error('[bot] shard error:', err.message);
 });
 
 client.once(Events.ClientReady, async () => {
@@ -563,19 +588,6 @@ async function everyoneDenyWithBotAccess(guildId: string) {
   return overwrites;
 }
 
-const FRONTEND_URL = process.env.FRONTEND_URL ?? 'https://eduhub.vercel.app';
-
-const ANNOUNCEMENT_MESSAGES: Record<string, { initial: string; update: string }> = {
-  content: {
-    initial: `📢 @everyone **Conteúdos disponíveis!** Novos materiais foram cadastrados nesta aula. Acesse a plataforma para visualizar: ${FRONTEND_URL}`,
-    update:  `📢 @everyone **Novos conteúdos adicionados!** Novos materiais foram adicionados à aula. Confira na plataforma: ${FRONTEND_URL}`,
-  },
-  activity: {
-    initial: `📋 @everyone **Atividades disponíveis!** Atividades foram cadastradas nesta aula. Acesse a plataforma: ${FRONTEND_URL}`,
-    update:  `📋 @everyone **Novas atividades adicionadas!** Novas atividades foram adicionadas à aula. Confira na plataforma: ${FRONTEND_URL}`,
-  },
-};
-
 const ANNOUNCEMENT_CHANNEL_NAMES: Record<string, string> = {
   content:  'conteudos',
   activity: 'atividades',
@@ -595,14 +607,12 @@ export async function createAnnouncementChannel(guildId: string, categoryId: str
   return channel.id;
 }
 
-export async function sendAnnouncementMessage(channelId: string, blockTypeGroup: string, isUpdate: boolean): Promise<void> {
+export async function sendAnnouncementMessage(channelId: string, blockTypeGroup: string, isUpdate: boolean, lessonLink?: string): Promise<void> {
   const token = process.env.DISCORD_BOT_TOKEN!;
   const rest = new REST().setToken(token);
-  const msgs = ANNOUNCEMENT_MESSAGES[blockTypeGroup];
-  if (!msgs) return;
-  await rest.post(Routes.channelMessages(channelId), {
-    body: { content: isUpdate ? msgs.update : msgs.initial },
-  });
+  const content = announcementText(blockTypeGroup, isUpdate, lessonLink);
+  if (!content) return;
+  await rest.post(Routes.channelMessages(channelId), { body: { content } });
 }
 
 export async function createDiscordTextChannel(guildId: string, categoryId: string, name: string): Promise<string> {
@@ -745,19 +755,50 @@ export async function createDiscordScheduledEvent(
   });
 }
 
+/** Canais da categoria com o nome/tipo esperado (usados para reaproveitar canais órfãos ao republicar). */
+export async function findChannelsInCategory(
+  guildId: string,
+  categoryId: string,
+  name: string,
+  kind: 'text' | 'forum' | 'voice' | 'announcement',
+): Promise<string[]> {
+  const guild = await client.guilds.fetch(guildId);
+  const channels = await guild.channels.fetch();
+  const wanted = kind === 'announcement' ? (ANNOUNCEMENT_CHANNEL_NAMES[name] ?? name) : slugify(name);
+  const types: ChannelType[] =
+    kind === 'forum' ? [ChannelType.GuildForum]
+    : kind === 'voice' ? [ChannelType.GuildVoice, ChannelType.GuildStageVoice]
+    : kind === 'announcement' ? [ChannelType.GuildText, ChannelType.GuildAnnouncement]
+    : [ChannelType.GuildText];
+  return [...channels.values()]
+    .filter((c) => c && c.parentId === categoryId && c.name === wanted && types.includes(c.type))
+    .map((c) => c!.id);
+}
+
+export async function setChannelOrder(guildId: string, _categoryId: string, orderedIds: string[]): Promise<void> {
+  const guild = await client.guilds.fetch(guildId);
+  await guild.channels.setPositions(orderedIds.map((id, i) => ({ channel: id, position: i })));
+}
+
+export async function getChannelParentId(channelId: string): Promise<string | null> {
+  const ch = await client.channels.fetch(channelId) as any;
+  return ch?.parentId ?? null;
+}
+
 export async function deleteDiscordChannel(channelId: string): Promise<void> {
   const channel = await client.channels.fetch(channelId);
   if (channel && 'delete' in channel) await (channel as any).delete();
 }
 
-export async function createPermanentInvite(guildId: string): Promise<string> {
+/** `unique: true` força um convite novo; sem isso o Discord devolve o convite permanente que já existe (mesmo link). */
+export async function createPermanentInvite(guildId: string, options: { unique?: boolean } = {}): Promise<string> {
   const guild = await client.guilds.fetch(guildId);
   const channels = await guild.channels.fetch();
   const textChannel = channels.find(c => c?.type === ChannelType.GuildText);
   if (!textChannel || !('createInvite' in textChannel)) {
     throw new Error('No text channel found to create invite');
   }
-  const invite = await (textChannel as any).createInvite({ maxAge: 0, maxUses: 0, unique: false });
+  const invite = await (textChannel as any).createInvite({ maxAge: 0, maxUses: 0, unique: options.unique ?? false });
   return `https://discord.gg/${invite.code}`;
 }
 

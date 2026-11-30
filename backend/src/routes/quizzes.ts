@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { ownsOption, ownsQuestion, ownsQuiz } from '../middleware/ownership';
 
 const router = Router();
 router.use(authMiddleware);
@@ -19,7 +20,7 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', ownsQuiz('id'), async (req: Request, res: Response) => {
   try {
     const quiz = await prisma.questionario.findUnique({
       where: { id: req.params.id },
@@ -51,7 +52,7 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/:id', async (req: Request, res: Response) => {
+router.patch('/:id', ownsQuiz('id'), async (req: Request, res: Response) => {
   const { title, description } = req.body;
   try {
     const quiz = await prisma.questionario.update({
@@ -65,7 +66,7 @@ router.patch('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/:id', async (req: Request, res: Response) => {
+router.delete('/:id', ownsQuiz('id'), async (req: Request, res: Response) => {
   try {
     await prisma.questionario.delete({ where: { id: req.params.id } });
     res.status(204).send();
@@ -74,7 +75,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/:quizId/questions', async (req: Request, res: Response) => {
+router.post('/:quizId/questions', ownsQuiz('quizId'), async (req: Request, res: Response) => {
   const { statement, score } = req.body;
   try {
     const last = await prisma.questaoQuestionario.findFirst({
@@ -97,7 +98,7 @@ router.post('/:quizId/questions', async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/questions/:id', async (req: Request, res: Response) => {
+router.patch('/questions/:id', ownsQuestion('id'), async (req: Request, res: Response) => {
   const { statement, score } = req.body;
   try {
     const question = await prisma.questaoQuestionario.update({
@@ -111,7 +112,7 @@ router.patch('/questions/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/questions/:id', async (req: Request, res: Response) => {
+router.delete('/questions/:id', ownsQuestion('id'), async (req: Request, res: Response) => {
   try {
     await prisma.questaoQuestionario.delete({ where: { id: req.params.id } });
     res.status(204).send();
@@ -120,9 +121,13 @@ router.delete('/questions/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/:quizId/questions/reorder', async (req: Request, res: Response) => {
+router.patch('/:quizId/questions/reorder', ownsQuiz('quizId'), async (req: Request, res: Response) => {
   const { items } = req.body as { items: { id: string; sequence_order: number }[] };
   try {
+    // só reordena questões que são deste quiz
+    const ids = (Array.isArray(items) ? items : []).map((i) => i.id);
+    const inQuiz = await prisma.questaoQuestionario.count({ where: { id: { in: ids }, quiz_id: req.params.quizId } });
+    if (inQuiz !== ids.length) return res.status(400).json({ error: 'Questão não pertence a este quiz' });
     await prisma.$transaction(
       items.map(({ id, sequence_order }) =>
         prisma.questaoQuestionario.update({ where: { id }, data: { sequence_order } })
@@ -134,7 +139,7 @@ router.patch('/:quizId/questions/reorder', async (req: Request, res: Response) =
   }
 });
 
-router.post('/questions/:questionId/options', async (req: Request, res: Response) => {
+router.post('/questions/:questionId/options', ownsQuestion('questionId'), async (req: Request, res: Response) => {
   const { option_text, is_correct } = req.body;
   try {
     const last = await prisma.opcaoQuestionario.findFirst({
@@ -155,7 +160,7 @@ router.post('/questions/:questionId/options', async (req: Request, res: Response
   }
 });
 
-router.patch('/options/:id', async (req: Request, res: Response) => {
+router.patch('/options/:id', ownsOption('id'), async (req: Request, res: Response) => {
   const { option_text, is_correct } = req.body;
   try {
     const option = await prisma.opcaoQuestionario.update({
@@ -168,7 +173,7 @@ router.patch('/options/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/options/:id', async (req: Request, res: Response) => {
+router.delete('/options/:id', ownsOption('id'), async (req: Request, res: Response) => {
   try {
     await prisma.opcaoQuestionario.delete({ where: { id: req.params.id } });
     res.status(204).send();

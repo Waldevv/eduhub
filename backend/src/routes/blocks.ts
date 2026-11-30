@@ -1,13 +1,15 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
-import { createDiscordScheduledEvent } from '../lib/discord-bot';
+import { ownsAll, ownsBlock, ownsUnit } from '../middleware/ownership';
+import { validateEvaluationConfig } from '../lib/evaluation';
+import { syncBlockChildren, applyScheduledEvents } from '../lib/block-sync';
 
 const router = Router();
 
 router.use(authMiddleware);
 
-router.get('/unit/:unitId', async (req: Request, res: Response) => {
+router.get('/unit/:unitId', ownsUnit('unitId'), async (req: Request, res: Response) => {
   try {
     const blocks = await prisma.bloco.findMany({
       where: { unit_id: req.params.unitId as string },
@@ -19,8 +21,12 @@ router.get('/unit/:unitId', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', async (req: Request, res: Response) => {
+router.post('/', ownsUnit('unit_id', { from: 'body' }), async (req: Request, res: Response) => {
   const { unit_id, title, block_type, is_required, config_json } = req.body;
+  if (block_type === 'evaluation') {
+    const problem = validateEvaluationConfig(config_json);
+    if (problem) return res.status(400).json({ code: 'invalid_evaluation', error: problem });
+  }
   try {
     const last = await prisma.bloco.findFirst({
       where: { unit_id },
@@ -36,7 +42,7 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/reorder', async (req: Request, res: Response) => {
+router.patch('/reorder', ownsAll('block', (req) => req.body), async (req: Request, res: Response) => {
   const items: { id: string; sequence_order: number }[] = req.body;
   try {
     await Promise.all(
@@ -50,116 +56,23 @@ router.patch('/reorder', async (req: Request, res: Response) => {
   }
 });
 
-router.patch('/:id', async (req: Request, res: Response) => {
+router.patch('/:id', ownsBlock('id'), async (req: Request, res: Response) => {
   const { title, is_required, status, config_json } = req.body;
+  if (config_json) {
+    const current = await prisma.bloco.findUnique({ where: { id: req.params.id as string }, select: { block_type: true } });
+    if (current?.block_type === 'evaluation') {
+      const problem = validateEvaluationConfig(config_json);
+      if (problem) return res.status(400).json({ code: 'invalid_evaluation', error: problem });
+    }
+  }
   try {
     const block = await prisma.bloco.update({
       where: { id: req.params.id as string },
       data: { title, is_required, status, config_json },
     });
 
-    if (config_json && (block.block_type === 'activity' || block.block_type === 'exam')) {
-      const cfg = config_json as Record<string, unknown>;
-      const activityType = (cfg.activityType as string) || 'quiz';
-      const quizId = activityType === 'quiz' ? (cfg.quizId as string | null) ?? null : null;
-      const maxAttempts = cfg.maxAttempts ? Number(cfg.maxAttempts) : null;
-      const timeLimitMinutes = cfg.timeLimit ? Number(cfg.timeLimit) : null;
-      const passingScore = cfg.passingScore ? Number(cfg.passingScore) : null;
-      const description = (cfg.description as string | null) ?? null;
-
-      await prisma.blocoAtividade.upsert({
-        where: { block_id: block.id },
-        update: { activity_type: activityType, quiz_id: quizId, max_attempts: maxAttempts, time_limit_minutes: timeLimitMinutes, passing_score: passingScore, description },
-        create: { block_id: block.id, activity_type: activityType, quiz_id: quizId, max_attempts: maxAttempts, time_limit_minutes: timeLimitMinutes, passing_score: passingScore, description },
-      });
-    }
-
-    if (config_json && block.block_type === 'consolidation') {
-      const cfg = config_json as Record<string, unknown>;
-      const consolidationType = (cfg.consolidationType as string) ?? 'quiz';
-      if (consolidationType === 'quiz' && cfg.quizId) {
-        await prisma.blocoAtividade.upsert({
-          where: { block_id: block.id },
-          update: {
-            activity_type: 'quiz',
-            quiz_id: cfg.quizId as string,
-            max_attempts: cfg.maxAttempts ? Number(cfg.maxAttempts) : null,
-            time_limit_minutes: cfg.timeLimit ? Number(cfg.timeLimit) : null,
-            passing_score: cfg.passingScore ? Number(cfg.passingScore) : null,
-            description: null,
-          },
-          create: {
-            block_id: block.id,
-            activity_type: 'quiz',
-            quiz_id: cfg.quizId as string,
-            max_attempts: cfg.maxAttempts ? Number(cfg.maxAttempts) : null,
-            time_limit_minutes: cfg.timeLimit ? Number(cfg.timeLimit) : null,
-            passing_score: cfg.passingScore ? Number(cfg.passingScore) : null,
-            description: null,
-          },
-        });
-      } else {
-        await prisma.blocoAtividade.deleteMany({ where: { block_id: block.id } });
-      }
-    }
-
-    if (config_json) {
-      const cfg = config_json as Record<string, unknown>;
-      const scheduledAt = cfg.scheduledAt as string | undefined;
-
-      if (scheduledAt && new Date(scheduledAt) > new Date()) {
-        if (block.block_type === 'interaction') {
-          const inter = await prisma.blocoInteracao.findUnique({
-            where: { block_id: block.id },
-            include: { channel: { include: { server: true } } },
-          });
-          if (inter?.channel?.server) {
-            try {
-              await createDiscordScheduledEvent(
-                inter.channel.server.discord_guild_id,
-                inter.channel.discord_channel_id,
-                (cfg.channelName as string) || block.title,
-                new Date(scheduledAt),
-                cfg.eventDescription as string | undefined,
-              );
-              await prisma.blocoInteracao.update({
-                where: { block_id: block.id },
-                data: { scheduled_at: new Date(scheduledAt) },
-              });
-            } catch (err: any) {
-              console.warn('[patch-block] interaction event creation failed:', err?.message);
-            }
-          }
-        }
-
-        if (block.block_type === 'consolidation') {
-          const cfg2 = config_json as Record<string, unknown>;
-          if ((cfg2.consolidationType ?? '') === 'guided_stage') {
-            const cons = await prisma.blocoConsolidacao.findUnique({
-              where: { block_id: block.id },
-              include: { channel: { include: { server: true } } },
-            });
-            if (cons?.channel?.server) {
-              try {
-                await createDiscordScheduledEvent(
-                  cons.channel.server.discord_guild_id,
-                  cons.channel.discord_channel_id,
-                  (cfg2.channelName as string) || block.title,
-                  new Date(scheduledAt),
-                  cfg2.eventDescription as string | undefined,
-                );
-                await prisma.blocoConsolidacao.update({
-                  where: { block_id: block.id },
-                  data: { scheduled_at: new Date(scheduledAt) },
-                });
-              } catch (err: any) {
-                console.warn('[patch-block] consolidation event creation failed:', err?.message);
-              }
-            }
-          }
-        }
-      }
-    }
+    await syncBlockChildren(prisma, block, config_json);
+    await applyScheduledEvents(prisma, block, config_json);
 
     res.json(block);
   } catch {
@@ -167,9 +80,10 @@ router.patch('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/:id', async (req: Request, res: Response) => {
+router.delete('/:id', ownsBlock('id', { missingOk: true }), async (req: Request, res: Response) => {
   try {
-    await prisma.bloco.delete({ where: { id: req.params.id as string } });
+    // deleteMany: excluir de novo um bloco já removido (clique repetido) não é erro
+    await prisma.bloco.deleteMany({ where: { id: req.params.id as string } });
     res.status(204).send();
   } catch {
     res.status(500).json({ error: 'Failed to delete block' });

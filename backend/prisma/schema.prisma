@@ -13,6 +13,7 @@ model Usuario {
   email         String   @unique
   password_hash String?
   discord_id    String?  @unique
+  google_id     String?  @unique
   avatar        String?
   role              String    @default("pending")
   profile_completed Boolean   @default(false)
@@ -60,6 +61,8 @@ model Unidade {
   updated_at          DateTime @updatedAt
 
   discord_category_id String?
+  /// a aula estava publicada com blocos do Discord e voltou a rascunho porque o servidor foi desvinculado
+  needs_republish     Boolean  @default(false)
 
   course              Curso              @relation(fields: [course_id], references: [id], onDelete: Cascade)
   blocks              Bloco[]
@@ -87,6 +90,8 @@ model Bloco {
   interaction      BlocoInteracao?
   consolidation    BlocoConsolidacao?
   progress         ProgressoBloco[]
+  quiz_attempts    TentativaQuiz[]
+  attendances      PresencaBloco[]
   rules_as_source  RegraBloco[]     @relation("SourceBlock")
   rules_as_target  RegraBloco[]     @relation("TargetBlock")
 }
@@ -402,4 +407,40 @@ model CanalDiscord {
   unit                Unidade?          @relation("UnitAnnouncementChannels", fields: [unit_id], references: [id], onDelete: SetNull)
   interaction_blocks  BlocoInteracao[]
   consolidation_blocks BlocoConsolidacao[] @relation("ConsolidacaoChannel")
+}
+
+/// Tentativa de quiz/exame com início e prazo guardados no servidor (o relógio do navegador não decide o tempo).
+model TentativaQuiz {
+  id          String    @id @default(uuid())
+  block_id    String
+  student_id  String
+  started_at  DateTime  @default(now())
+  deadline_at DateTime?
+  finished_at DateTime?
+  /// open | submitted | expired
+  status      String    @default("open")
+
+  block       Bloco     @relation(fields: [block_id], references: [id], onDelete: Cascade)
+
+  @@index([block_id, student_id, status])
+}
+
+/// Presença em encontro de voz (interação por voz / revisão guiada): registrada pelo bot ao entrar e sair do canal,
+/// com ajuste manual do professor. Ausência = sem presença depois do fim da janela do encontro.
+model PresencaBloco {
+  id              String    @id @default(uuid())
+  block_id        String
+  student_id      String
+  /// vazio quando o registro existe só por causa do ajuste manual
+  first_joined_at DateTime?
+  last_left_at    DateTime?
+  /// preenchido enquanto o estudante está no canal (para somar o tempo ao sair)
+  open_since      DateTime?
+  total_seconds   Int       @default(0)
+  /// present | absent: ajuste do professor, vale mais que o registro do bot
+  manual_status   String?
+
+  block           Bloco     @relation(fields: [block_id], references: [id], onDelete: Cascade)
+
+  @@unique([block_id, student_id])
 }

@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
 export interface AuthRequest extends Request {
-  user?: { id: string; discord_id: string; role: string };
+  user?: { id: string; discord_id: string | null; role: string };
 }
 
 export function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {

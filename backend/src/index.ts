@@ -11,6 +11,11 @@ import studentRouter from './routes/student';
 import teacherRouter from './routes/teacher';
 import { startBot } from './lib/discord-bot';
 
+// Falhas assíncronas não tratadas (ex.: handlers do bot) são registradas e não derrubam a API
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] unhandled rejection:', reason);
+});
+
 const app = express();
 const PORT = process.env.PORT || 3001;
 
